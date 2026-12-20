@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Рій і Щит — піксельна стратегія</title>
+<meta name="claude:search" content="Піксельна стратегія про війну дронів: гравець будує зенітки, ЗРК, РЕБ і радари, захищає міста від нічних нальотів, запускає рої дронів-камікадзе, крилаті й балістичні ракети, розвідує ворожі ППО і захоплює міста штурмовими колонами. Карта згори з полями, лісосмугами, річкою й містами, день і ніч, кампанія з чотирьох операцій і швидкий бій проти штучного суперника. Працює на телефоні.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b1220">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="hud" hidden>
+  <div id="top">
+    <div class="pill money"><i class="ic ic-coin"></i><b id="hMoney">0</b><small id="hInc">+0/с</small></div>
+    <div class="pill clock"><i id="hDay" class="ic ic-sun"></i><span id="hTime">0:00</span></div>
+    <div class="pill goal" id="hGoal"></div>
+    <div class="tb">
+      <button id="bSpeed" class="btn sq" aria-label="Швидкість">1×</button>
+      <button id="bPause" class="btn sq" aria-label="Пауза">II</button>
+    </div>
+  </div>
+  <canvas id="mini" aria-label="Мінікарта"></canvas>
+  <div id="toasts"></div>
+  <div id="dock">
+    <div id="hint" hidden></div>
+    <div id="bar" class="sheet" hidden></div>
+    <div id="panel" class="sheet" hidden></div>
+    <div id="cards" hidden></div>
+    <div id="tabs">
+      <button class="tab" data-tab="build"><i class="ic ic-build"></i>Будувати</button>
+      <button class="tab" data-tab="strike"><i class="ic ic-strike"></i>Удари</button>
+    </div>
+  </div>
+</div>
+
+<div id="sMenu" class="screen menu" hidden>
+  <div class="logo">
+    <h1>РІЙ <span>і</span> ЩИТ</h1>
+    <p>піксельна стратегія · дрони · ракети · ППО</p>
+  </div>
+  <div class="mbtns">
+    <button class="btn big primary" id="mCamp">Кампанія</button>
+    <button class="btn big" id="mQuick">Швидкий бій</button>
+    <div class="row2">
+      <button class="btn" id="mHelp">Як грати</button>
+      <button class="btn" id="mSound">Звук: так</button>
+    </div>
+  </div>
+  <p class="foot">Оригінальна гра. Міста, сторони й техніка вигадані.</p>
+</div>
+
+<div id="sCamp" class="screen" hidden>
+  <div class="box wide">
+    <h2>Кампанія</h2>
+    <div id="campList" class="list"></div>
+    <button class="btn" data-back>Назад</button>
+  </div>
+</div>
+
+<div id="sQuick" class="screen" hidden>
+  <div class="box">
+    <h2>Швидкий бій</h2>
+    <p class="muted">Випадкова карта. Мета — взяти ворожу столицю.</p>
+    <div class="seg" id="qDiff"></div>
+    <button class="btn" id="qSeed">Інша карта: <b id="qSeedV">1</b></button>
+    <div class="row2">
+      <button class="btn" data-back>Назад</button>
+      <button class="btn primary" id="qGo">До бою</button>
+    </div>
+  </div>
+</div>
+
+<div id="sBrief" class="screen" hidden>
+  <div class="box wide">
+    <div class="tag" id="bTag"></div>
+    <h2 id="bName"></h2>
+    <p id="bText"></p>
+    <h3>Завдання</h3>
+    <ul id="bGoals" class="goals"></ul>
+    <h3>Поради</h3>
+    <ul id="bTips" class="tips"></ul>
+    <div class="row2">
+      <button class="btn" data-back>Назад</button>
+      <button class="btn primary" id="bGo">До бою</button>
+    </div>
+  </div>
+</div>
+
+<div id="sPause" class="screen" hidden>
+  <div class="box">
+    <h2>Пауза</h2>
+    <button class="btn primary" id="pResume">Продовжити</button>
+    <button class="btn" id="pRestart">Почати заново</button>
+    <button class="btn" id="pHelp">Як грати</button>
+    <button class="btn" id="pSound">Звук: так</button>
+    <button class="btn danger" id="pQuit">Вийти в меню</button>
+  </div>
+</div>
+
+<div id="sEnd" class="screen" hidden>
+  <div class="box">
+    <h2 id="eTitle"></h2>
+    <p id="eReason"></p>
+    <div id="eStars" class="stars"></div>
+    <div id="eStats" class="stats"></div>
+    <div class="col">
+      <button class="btn primary" id="eNext">Далі</button>
+      <button class="btn" id="eRetry">Ще раз</button>
+      <button class="btn" id="eMenu">У меню</button>
+    </div>
+  </div>
+</div>
+
+<div id="sHelp" class="screen" hidden>
+  <div class="box wide help">
+    <h2>Як грати</h2>
+    <h3>Мета</h3>
+    <p>Захищайте свої міста від дронів і ракет, нищіть ворожі об’єкти й захоплюйте міста колонами. Хто втратить столицю — програв.</p>
+    <h3>Ресурси</h3>
+    <p>Міста дають дохід щосекунди. Побиті міста дають менше. Заводи додають +3/с.</p>
+    <h3>ППО</h3>
+    <ul>
+      <li><b>Зенітка</b> — дешева, бʼє дрони поруч.</li>
+      <li><b>ЗРК «Щит»</b> — далеко, збиває ракети; кожен пуск коштує 15. Без радара бачить лише на 40.</li>
+      <li><b>РЕБ «Туман»</b> — глушить дрони, на ракети не діє.</li>
+      <li><b>Радар</b> — бачить далеко, навіть уночі й низьколітні ракети.</li>
+    </ul>
+    <h3>Удари</h3>
+    <ul>
+      <li><b>«Сокіл»</b> відкриває ворожі об’єкти. Маршрути ударів самі оминають відомі ворожі ППО.</li>
+      <li><b>«Оси»</b> — дешеві дрони-камікадзе. Рій перевантажує ППО.</li>
+      <li><b>FPV «Джміль»</b> — нищить колони поруч із дроновою базою.</li>
+      <li><b>«Стріла»</b> і <b>«Грім»</b> — дорогі ракети з ракетної установки.</li>
+    </ul>
+    <h3>Колони</h3>
+    <p>Колона їде дорогою до сусіднього міста. Нейтральне здається одразу, ворожому спершу знизьте цілісність до 55% ударами.</p>
+    <h3>Ніч</h3>
+    <p>Уночі зенітки бачать гірше, а ворог любить нічні нальоти. Радари допомагають.</p>
+    <h3>Керування</h3>
+    <p>Тягніть карту пальцем, щипок — масштаб. Торкніться об’єкта, щоб побачити дії. На компʼютері: миша, колесо, WASD, пробіл — пауза, Esc — скасувати.</p>
+    <button class="btn primary" data-back>Зрозуміло</button>
+  </div>
+</div>
+
+<div id="loading"><div class="spin"></div><p id="loadText">Завантаження…</p></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
