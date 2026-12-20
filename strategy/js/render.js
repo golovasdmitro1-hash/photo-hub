@@ -1,11 +1,13 @@
-// Рендер: піксельна карта, об'єкти, частинки, нічне освітлення, підписи.
-import { BLD, AIR, SIDES } from './data.js';
-import { clamp, hash2, mix, hex } from './util.js';
-import { spr, sprRot, shadowRot, ring, disc, light, whiteOf, fireball, SAM_SLOTS } from './sprites.js';
+// Рендер: піксельна карта, об'єкти, частинки, погода, нічне освітлення з прожекторами, підписи.
+import { BLD, AIR, SIDES, WX } from './data.js';
+import { clamp, hash2, mix, hex, rng } from './util.js';
+import { spr, sprRot, shadowRot, shadowOf, ring, disc, light, beam, whiteOf, fireball, cloud, fogTile } from './sprites.js';
 import { K, EMISSIVE } from './fx.js';
 
 const NIGHT = [86, 98, 152], DUSK = [255, 180, 136], WHITE = [255, 255, 255];
 const SIDE_RGB = SIDES.map((s) => hex(s.a));
+const CAR_COLS = ['#d8d4cc', '#b8403a', '#3d6fb0', '#e0c050', '#2f3338', '#8fa0a8', '#6f9a58'];
+const WX_DARK = { clear: 0, cloudy: 0.06, rain: 0.16, fog: 0.1, storm: 0.3 };
 
 export class Renderer {
   constructor(canvas) {
@@ -16,6 +18,10 @@ export class Renderer {
     this.lx = this.lc.getContext('2d');
     this.inset = { top: 60, bottom: 120, left: 0, right: 0 };
     this.frame = 0;
+    this.rain = [];
+    this.rainA = 0; this.fogA = 0; this.wxDark = 0; this.cloudA = 0.3;
+    this.lastT = 0;
+    this.fog = fogTile(77);
     this.resize();
   }
 
@@ -24,6 +30,23 @@ export class Renderer {
     this.lc.width = map.W; this.lc.height = map.H;
     this.miniBase = null;
     this.miniVer = -1;
+    this.lastSimT = sim.time;
+    const R = rng((map.spec.seed || 1) * 31 + 5);
+    // Хмари.
+    this.clouds = [];
+    for (let i = 0; i < 11; i++) {
+      const w = 46 + Math.floor(R() * 46), h = 28 + Math.floor(R() * 22);
+      this.clouds.push({ seed: 100 + i * 17 + (map.spec.seed % 97), w, h, x: R() * (map.W + 120) - 60, y: R() * (map.H + 80) - 40, a: 0, i, spd: 0.7 + R() * 0.6 });
+    }
+    // Машини на дорогах.
+    this.cars = [];
+    for (const r of map.roads) {
+      if (!r.cum) { r.cum = [0]; for (let k = 1; k < r.pts.length; k++) r.cum.push(r.cum[k - 1] + Math.hypot(r.pts[k][0] - r.pts[k - 1][0], r.pts[k][1] - r.pts[k - 1][1])); }
+      const n = Math.min(4, Math.max(1, Math.round(r.len / 45)));
+      for (let k = 0; k < n; k++) this.cars.push({ r, d: R() * r.len, dir: R() < 0.5 ? 1 : -1, spd: 4 + R() * 4, col: CAR_COLS[Math.floor(R() * CAR_COLS.length)], wait: 0 });
+    }
+    const wx = WX[sim.wx.type];
+    this.rainA = wx.rain || 0; this.fogA = wx.fog || 0; this.wxDark = WX_DARK[sim.wx.type]; this.cloudA = wx.clouds;
   }
 
   resize() {
@@ -33,6 +56,8 @@ export class Renderer {
     this.cv.height = Math.round(this.ch * this.dpr);
     this.cv.style.width = this.cw + 'px';
     this.cv.style.height = this.ch + 'px';
+    this.vig = null;
+    this.rain = [];
     if (this.map) this.clampCam();
   }
 
@@ -111,19 +136,38 @@ export class Renderer {
     }
   }
   inView(x, y, m = 20) { return x > this.vx0 - m && x < this.vx1 + m && y > this.vy0 - m && y < this.vy1 + m; }
+  vis(b) { return b.side === 0 || b.seen[0] || this.sim.opts.reveal; }
+  typeOf(b) { return b.type === 'fake' && b.side !== 0 && !this.sim.opts.reveal ? 'sam' : b.type; }
 
   ambient() {
     const dl = this.sim.daylight();
-    const d = 1 - dl;
-    if (d <= 0.01) return null;
-    const c = d < 0.5 ? mix(WHITE, DUSK, d * 2) : mix(DUSK, NIGHT, (d - 0.5) * 2);
-    return { d, c };
+    const night = 1 - dl;
+    const wd = this.wxDark;
+    if (night <= 0.01 && wd <= 0.01) return null;
+    let c = night < 0.5 ? mix(WHITE, DUSK, night * 2) : mix(DUSK, NIGHT, (night - 0.5) * 2);
+    if (wd > 0) c = mix(c, [c[0] * 0.6, c[1] * 0.66, c[2] * 0.76], Math.min(1, wd * 2.2));
+    return { d: Math.max(night, wd), night, c };
+  }
+
+  // Плавні переходи погоди.
+  updWeather(dt) {
+    const wx = WX[this.sim.wx.type];
+    const ap = (v, to, k) => v + (to - v) * Math.min(1, dt * k);
+    this.rainA = ap(this.rainA, wx.rain || 0, 0.5);
+    this.fogA = ap(this.fogA, wx.fog || 0, 0.35);
+    this.wxDark = ap(this.wxDark, WX_DARK[this.sim.wx.type], 0.4);
+    this.cloudA = ap(this.cloudA, wx.clouds, 0.3);
   }
 
   draw(view, t) {
     const { ctx, map, sim, fx } = this;
     if (!map) return;
     this.frame++;
+    const rdt = Math.min(0.1, Math.max(0, t - this.lastT));
+    this.lastT = t;
+    const sdt = Math.max(0, Math.min(0.5, sim.time - this.lastSimT));
+    this.lastSimT = sim.time;
+    this.updWeather(rdt);
     const S = this.S;
     [this.ox, this.oy] = this.origin();
     const W = this.cv.width, H = this.cv.height;
@@ -139,10 +183,13 @@ export class Renderer {
     ctx.drawImage(sim.ter.canvas, this.ox, this.oy, map.W * S, map.H * S);
 
     const amb = this.ambient();
+    this.drawPowerLines();
     this.drawRanges(view);
+    this.drawCars(sdt, amb);
     this.drawBuildings(view, t);
     this.drawConvoys(t);
     this.drawCityFires();
+    this.drawClouds(sdt, true);
     this.drawAirShadows();
     this.drawParticles(false);
     this.drawAir(t);
@@ -155,7 +202,18 @@ export class Renderer {
       const k = r.t / r.dur;
       this.sp(ring(r.r * (0.3 + k * 0.9), r.color), r.x, r.y, 1 - k * 0.8);
     }
+    this.drawBolts();
+    this.drawClouds(0, false);
+    this.drawFog(t);
     if (amb) this.drawNight(amb, t);
+    this.drawRain(rdt);
+    if (fx.flashAll > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = `rgba(200,215,255,${(fx.flashAll * 0.35).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    this.drawVignette();
     this.drawOverlays(view, t);
     this.drawLabels(view, t);
     this.drawThreats(view, t);
@@ -179,6 +237,61 @@ export class Renderer {
     }
   }
 
+  // ЛЕП: від електростанції до найближчого свого міста, з опорами.
+  drawPowerLines() {
+    const { sim } = this;
+    for (const b of sim.blds) {
+      if (b.type !== 'power' || !b.done || !this.vis(b)) continue;
+      let best = null, bd = 1e9;
+      for (const c of sim.cities) {
+        if (c.owner !== b.side) continue;
+        const d = Math.hypot(c.x - b.x, c.y - b.y);
+        if (d < bd) { bd = d; best = c; }
+      }
+      if (!best || bd > 120) continue;
+      const x0 = b.x + 3, y0 = b.y - 2;
+      const dx = best.x - x0, dy = best.y - y0, L = Math.hypot(dx, dy);
+      const ex = best.x - (dx / L) * (best.r - 2), ey = best.y - (dy / L) * (best.r - 2);
+      if (!this.inView((x0 + ex) / 2, (y0 + ey) / 2, L / 2 + 10)) continue;
+      this.line(x0, y0, ex, ey, 'rgba(22,24,26,0.5)', 0);
+      const n = Math.floor(L / 8);
+      for (let i = 1; i < n; i++) {
+        const px = x0 + (dx / L) * i * 8, py = y0 + (dy / L) * i * 8;
+        if (Math.hypot(px - best.x, py - best.y) < best.r) break;
+        this.px(Math.round(px) - 0.5, Math.round(py) - 0.5, '#2a2c2e');
+        this.px(Math.round(px) + 0.5, Math.round(py) + 0.5, 'rgba(0,0,0,0.3)');
+      }
+    }
+  }
+
+  drawCars(dt, amb) {
+    const { sim } = this;
+    const night = amb ? amb.night : 0;
+    for (const c of this.cars) {
+      const r = c.r;
+      if (c.wait > 0) c.wait -= dt;
+      else c.d += c.dir * c.spd * dt;
+      if (c.d > r.len) { c.d = r.len; c.dir = -1; c.wait = 2 + Math.random() * 6; }
+      if (c.d < 0) { c.d = 0; c.dir = 1; c.wait = 2 + Math.random() * 6; }
+      let k = 1;
+      while (k < r.cum.length - 1 && r.cum[k] < c.d) k++;
+      const a = r.pts[k - 1], b = r.pts[k];
+      const seg = r.cum[k] - r.cum[k - 1] || 1;
+      const f = (c.d - r.cum[k - 1]) / seg;
+      const x = a[0] + (b[0] - a[0]) * f, y = a[1] + (b[1] - a[1]) * f;
+      c.x = x; c.y = y;
+      c.hx = ((b[0] - a[0]) / seg) * c.dir; c.hy = ((b[1] - a[1]) / seg) * c.dir;
+      const own = sim.ownerAt(x, y);
+      c.hide = own === 1 && !sim.opts.reveal && !sim.sees(0, x, y, false);
+      if (c.hide || !this.inView(x, y, 2)) continue;
+      const lane = c.dir > 0 ? 0.5 : -0.5;
+      const lx = x - c.hy * lane, ly = y + c.hx * lane;
+      const horiz = Math.abs(c.hx) > Math.abs(c.hy);
+      this.px(Math.floor(lx), Math.floor(ly), c.col, horiz ? 2 : 1, horiz ? 1 : 2);
+      if (night > 0.5) this.px(Math.floor(lx + c.hx * 1.5), Math.floor(ly + c.hy * 1.5), '#fff0b0', 0.5, 0.5);
+    }
+  }
+
   drawRanges(view) {
     const { sim } = this;
     const sel = view.sel;
@@ -190,9 +303,9 @@ export class Renderer {
       this.sp(ring(r, col, true), b.x, b.y, strong ? 0.95 : 0.5);
     };
     if (view.mode === 'build') {
-      for (const b of sim.blds) if (b.side === 0 && (b.type === 'aa' || b.type === 'sam' || b.type === 'ew')) show(b, false);
+      for (const b of sim.blds) if (b.side === 0 && (b.type === 'aa' || b.type === 'sam' || b.type === 'ew' || b.type === 'intc' || b.type === 'mfg')) show(b, false);
     }
-    if (sel && sel.kind === 'bld' && !sel.obj.dead) show(sel.obj, true);
+    if (sel && sel.kind === 'bld' && !sel.obj.dead && (sel.obj.side === 0 || sel.obj.type !== 'fake')) show(sel.obj, true);
     if (view.ghost) {
       const D = BLD[view.ghost.type];
       const r = view.ghost.type === 'radar' ? D.det : D.range;
@@ -210,57 +323,73 @@ export class Renderer {
     const { sim } = this;
     for (const b of sim.blds) {
       if (!this.inView(b.x, b.y)) continue;
-      const vis = b.side === 0 || b.seen[0] || sim.opts.reveal;
-      if (!vis) continue;
+      if (!this.vis(b)) continue;
+      const ty = this.typeOf(b);
       if (!b.done) {
         this.sp(spr('site', b.side), b.x, b.y);
         const h = Math.ceil(b.prog * 7);
-        this.sp(spr(b.type, b.side), b.x, b.y, 0.25 + b.prog * 0.4);
+        this.sp(spr(ty === 'mfg' ? 'truck' : ty, b.side), b.x, b.y, 0.25 + b.prog * 0.4);
         this.px(b.x - 4, b.y + 5, 'rgba(0,0,0,0.6)', 9, 1);
         this.px(b.x - 4, b.y + 5, '#f2c53a', Math.max(1, b.prog * 9), 1);
         if (this.frame % 20 < 10) this.px(b.x - 3 + (h % 7), b.y - 3, '#ffd860');
         continue;
       }
       const hurt = sim.time - b.hitT < 0.12 && sim.time >= b.hitT;
-      this.sp(hurt ? whiteOf(b.type, b.side) : spr(b.type, b.side), b.x, b.y);
-      this.drawBldParts(b, t);
-      if (b.lvl > 1) { this.px(b.x + 3, b.y - 5, '#ffd040'); this.px(b.x + 4, b.y - 5, '#ffd040'); }
+      if (ty === 'mfg') {
+        this.sp(shadowRot('mfg', b.side, b.hd), b.x + 1, b.y + 1);
+        this.sp(sprRot('mfg', b.side, b.hd), b.x, b.y);
+        const c = Math.cos(b.aim), s = Math.sin(b.aim);
+        const gx = b.x - Math.cos(b.hd) * 1.2, gy = b.y - Math.sin(b.hd) * 1.2;
+        for (let k = 1; k <= 2; k++) this.px(Math.round(gx + c * k) - 0.5, Math.round(gy + s * k) - 0.5, '#202326');
+        if (sim.time - b.fireT < 0.06) this.px(Math.round(gx + c * 3) - 0.5, Math.round(gy + s * 3) - 0.5, '#fff0a0');
+        if (b.dest && fxChance(this.fx, 0.3)) this.fx.add(K.DUST, b.x - Math.cos(b.hd) * 3, b.y - Math.sin(b.hd) * 3, 0, 0, 0, 0, 0.8, 1);
+      } else {
+        this.sp(shadowOf(ty, b.side), b.x + 1, b.y + 1);
+        this.sp(hurt ? whiteOf(ty, b.side) : spr(ty, b.side), b.x, b.y, b.type === 'fake' && b.side === 0 ? 0.85 : undefined);
+        this.drawBldParts(b, ty, t);
+      }
+      if (b.lvl > 1) { this.px(b.x + 3, b.y - 6, '#ffd040'); this.px(b.x + 4, b.y - 6, '#ffd040'); }
+      const rk = b.rank || 0;
+      for (let i = 0; i < rk; i++) this.sp(spr('chev', 0), b.x - 4, b.y - 6 + i * 2);
       const sel = view.sel && view.sel.obj === b;
       if (b.hp < b.maxHp || sel) {
         const w = 9;
-        this.px(b.x - 4.5, b.y - 6.5, 'rgba(0,0,0,0.7)', w, 1);
+        this.px(b.x - 4.5, b.y - 7.5, 'rgba(0,0,0,0.7)', w, 1);
         const f = b.hp / b.maxHp;
-        this.px(b.x - 4.5, b.y - 6.5, f > 0.6 ? '#5fe06a' : f > 0.3 ? '#f2c53a' : '#ff5050', Math.max(0.5, w * f), 1);
+        this.px(b.x - 4.5, b.y - 7.5, f > 0.6 ? '#5fe06a' : f > 0.3 ? '#f2c53a' : '#ff5050', Math.max(0.5, w * f), 1);
       }
       if (b.hp < b.maxHp * 0.5 && fxChance(this.fx, 0.25)) this.fx.add(K.DSMOKE, b.x + (this.fx.rnd() - 0.5) * 4, b.y, 2, 0, 0, 3, 2.5, 1);
-      if (b.type === 'factory' && fxChance(this.fx, 0.2)) this.fx.add(K.SMOKE, b.x + 4, b.y - 5, 3, 0, 0, 2, 2.5, 1);
+      if (b.hp < b.maxHp * 0.3 && fxChance(this.fx, 0.2)) this.fx.add(K.FIRE, b.x + (this.fx.rnd() - 0.5) * 5, b.y + (this.fx.rnd() - 0.5) * 4, 0.5, 0, 0, 2.5, 0.5, 1);
+      if (b.type === 'factory' && fxChance(this.fx, 0.2 * sim.pf(b.side))) this.fx.add(K.SMOKE, b.x + 3.5, b.y - 5.5, 3, 0, 0, 2, 2.5, 1);
+      if (b.type === 'power' && fxChance(this.fx, 0.35 * (b.hp / b.maxHp))) this.fx.add(K.STEAM, b.x - 2.5 + (this.fx.rnd() - 0.5) * 2, b.y - 2, 4, 0, 0, 3, 3, this.fx.rnd() < 0.5 ? 2 : 1);
     }
   }
 
-  drawBldParts(b, t) {
+  drawBldParts(b, ty, t) {
     const { sim } = this;
-    if (b.type === 'aa') {
+    if (ty === 'aa') {
       const c = Math.cos(b.aim), s = Math.sin(b.aim);
-      for (let k = 1; k <= 3; k++) this.px(Math.round(b.x + c * k) - 0.5, Math.round(b.y + s * k) - 0.5, k === 3 ? '#17191c' : '#3b4148');
-      if (sim.time - b.fireT < 0.08) this.px(Math.round(b.x + c * 4) - 0.5, Math.round(b.y + s * 4) - 0.5, '#ffe080');
-    } else if (b.type === 'sam') {
-      const max = sim.maxAmmo(b);
-      for (let k = 0; k < max; k++) {
-        const [sx, sy] = SAM_SLOTS[k];
-        const X = b.x - 5.5 + sx, Y = b.y - 5.5 + sy;
-        if (k < b.ammo) { this.px(X, Y, '#ffffff'); this.px(X, Y + 1, '#c9ccce'); } else this.px(X, Y, '#2a2d30');
-      }
-    } else if (b.type === 'radar') {
-      const c = Math.cos(b.aim), s = Math.sin(b.aim);
-      for (let k = -3; k <= 3; k++) this.px(Math.round(b.x + c * k) - 0.5, Math.round(b.y - 0.5 + s * k) - 0.5, Math.abs(k) === 3 ? '#eef1f2' : '#98a0a6');
-    } else if (b.type === 'ew') {
+      const rec = sim.time - b.fireT < 0.08 ? 0.6 : 0;
+      for (let k = 1; k <= 3; k++) this.px(Math.round(b.x + c * (k - rec)) - 0.5, Math.round(b.y + s * (k - rec)) - 0.5, k === 3 ? '#17191c' : '#3b4148');
+      if (rec) this.px(Math.round(b.x + c * 4) - 0.5, Math.round(b.y + s * 4) - 0.5, '#ffe080');
+    } else if (ty === 'sam') {
+      const n = b.type === 'fake' ? 4 : b.ammo;
+      this.sp(sprRot('sam_l' + Math.min(6, n), b.side, b.aim), b.x, b.y - 1);
+      if (b.type !== 'fake' && sim.time - b.fireT < 0.12) this.px(b.x - 0.5 - Math.cos(b.aim) * 4, b.y - 1.5 - Math.sin(b.aim) * 4, '#fff0c0');
+    } else if (ty === 'radar') {
+      this.sp(sprRot('dish', b.side, b.aim), b.x, b.y);
+    } else if (ty === 'ew') {
       const p = (b.pulse * 0.8) % 1;
       this.sp(ring(3 + p * (sim.range(b) - 3), 'rgba(120,200,255,0.7)', true), b.x, b.y - 3, (1 - p) * 0.6);
-      if (Math.floor(t * 2) % 2) this.px(b.x - 0.5, b.y - 4.5, '#ff4030');
-    } else if (b.type === 'silo') {
-      if (b.queue.length && Math.floor(t * 3) % 2) this.px(b.x - 0.5, b.y - 5.5, '#ff4030');
-    } else if (b.type === 'base') {
-      if (b.queue.length) this.px(b.x - 0.5, b.y - 0.5, Math.floor(t * 4) % 2 ? '#ffd040' : '#ff4030');
+      if (Math.floor(t * 2) % 2) this.px(b.x - 0.5, b.y - 5.5, '#ff4030');
+    } else if (ty === 'silo') {
+      if (b.queue.length && Math.floor(t * 3) % 2) this.px(b.x - 0.5, b.y - 3.5, '#ff4030');
+    } else if (ty === 'base') {
+      if (b.queue.length) this.px(b.x - 0.5, b.y - 1.5, Math.floor(t * 4) % 2 ? '#ffd040' : '#ff4030');
+    } else if (ty === 'intc') {
+      const max = sim.maxAmmo(b);
+      for (let k = 0; k < Math.min(3, max); k++) this.px(b.x - 2.5 + k * 2, b.y - 2.5, k < b.ammo ? SIDES[b.side].a : '#262b32');
+      if (Math.floor(t * 2 + b.id) % 2) this.px(b.x - 0.5, b.y + 0.5, '#ffffff');
     }
   }
 
@@ -270,7 +399,7 @@ export class Renderer {
       if (!c.fires || !this.inView(c.x, c.y, 30)) continue;
       if (!c.burnt || c.burntN !== c.houses.length + (c.fires | 0)) { c.burnt = c.houses.filter((h) => h.burnt); c.burntN = c.houses.length + (c.fires | 0); }
       if (!c.burnt.length) continue;
-      const p = c.fires * 0.08;
+      const p = c.fires * 0.08 * (this.rainA > 0.5 ? 0.6 : 1);
       if (fx.rnd() < p) {
         const h = c.burnt[Math.floor(fx.rnd() * c.burnt.length)];
         const x = h.x + fx.rnd() * h.w, y = h.y + fx.rnd() * h.h;
@@ -286,19 +415,135 @@ export class Renderer {
       v.pos.forEach((p, k) => {
         if (!v.trucks[k] || !p) return;
         if (!this.inView(p[0], p[1])) return;
+        this.sp(shadowRot('truck', v.side, v.ang[k]), p[0] + 0.7, p[1] + 0.7);
         this.sp(sprRot('truck', v.side, v.ang[k]), p[0], p[1]);
         if (fxChance(this.fx, 0.18)) this.fx.add(K.DUST, p[0] - Math.cos(v.ang[k]) * 2, p[1] - Math.sin(v.ang[k]) * 2, 0, 0, 0, 0, 0.9, 1);
       });
     }
   }
 
+  // Хмари: тіні на землі (shadow=true) або самі хмари поверх.
+  drawClouds(dt, shadow) {
+    const { map, ctx, sim } = this;
+    if (!this.clouds) return;
+    const S = this.S;
+    const n = this.clouds.length;
+    const want = this.cloudA * n;
+    const dark = sim.wx.type === 'rain' || sim.wx.type === 'storm';
+    const [wx, wy] = this.fx.wind;
+    const zk = clamp(1.5 - this.cam.z / 5, 0.3, 1);
+    const dayk = sim.daylight();
+    if (shadow) { ctx.save(); ctx.beginPath(); ctx.rect(Math.round(this.ox), Math.round(this.oy), map.W * S, map.H * S); ctx.clip(); }
+    for (const c of this.clouds) {
+      if (shadow) {
+        const target = c.i < want ? Math.min(1, want - c.i) : 0;
+        c.a += (target - c.a) * Math.min(1, dt * 0.5);
+        c.x += wx * c.spd * dt * 0.9; c.y += wy * c.spd * dt * 0.9;
+        if (c.x - c.w / 2 > map.W + 40) { c.x = -c.w / 2 - 30; c.y = Math.random() * map.H; }
+        if (c.y + c.h / 2 < -40) c.y = map.H + c.h / 2 + 20;
+        if (c.y - c.h / 2 > map.H + 40) c.y = -c.h / 2 - 20;
+      }
+      if (c.a < 0.02) continue;
+      const key = dark ? 'dk' : 'lt';
+      if (!c[key]) c[key] = cloud(c.seed, c.w, c.h, dark);
+      const im = c[key];
+      if (shadow) {
+        const x = c.x + 14, y = c.y + 20;
+        if (!this.inView(x, y, c.w)) continue;
+        ctx.globalAlpha = c.a * (0.16 + 0.06 * dayk);
+        ctx.drawImage(im.shadow, Math.round(this.ox + (x - c.w / 2) * S), Math.round(this.oy + (y - c.h / 2) * S), c.w * S, c.h * S);
+      } else {
+        if (!this.inView(c.x, c.y, c.w)) continue;
+        ctx.globalAlpha = c.a * (dark ? 0.62 : 0.5) * zk;
+        ctx.drawImage(im.img, Math.round(this.ox + (c.x - c.w / 2) * S), Math.round(this.oy + (c.y - c.h / 2) * S), c.w * S, c.h * S);
+      }
+    }
+    ctx.globalAlpha = 1;
+    if (shadow) ctx.restore();
+  }
+
+  drawFog(t) {
+    if (this.fogA < 0.02) return;
+    const { ctx } = this;
+    const S = this.S;
+    const ts = 96;
+    const offx = (t * 2.2) % ts, offy = (t * 0.8) % ts;
+    ctx.globalAlpha = this.fogA * 0.22;
+    ctx.fillStyle = '#dfe5ea';
+    ctx.fillRect(0, 0, this.cv.width, this.cv.height);
+    ctx.globalAlpha = this.fogA * 0.42;
+    const x0 = Math.floor((this.vx0 - offx) / ts) * ts + offx, y0 = Math.floor((this.vy0 - offy) / ts) * ts + offy;
+    for (let y = y0; y < this.vy1; y += ts) {
+      for (let x = x0; x < this.vx1; x += ts) {
+        ctx.drawImage(this.fog, Math.round(this.ox + x * S), Math.round(this.oy + y * S), ts * S, ts * S);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  drawRain(dt) {
+    const { ctx, fx } = this;
+    const dpr = this.dpr;
+    const want = Math.round(this.rainA * 260);
+    while (this.rain.length < want) this.rain.push({ x: Math.random() * this.cw, y: Math.random() * this.ch, l: 6 + Math.random() * 8, v: 420 + Math.random() * 200 });
+    if (this.rain.length > want) this.rain.length = want;
+    if (!want) return;
+    const sl = 0.22;
+    ctx.strokeStyle = `rgba(190,210,240,${(0.25 + this.rainA * 0.2).toFixed(2)})`;
+    ctx.lineWidth = Math.max(1, dpr * 0.8);
+    ctx.beginPath();
+    for (const d of this.rain) {
+      d.y += d.v * dt; d.x += d.v * sl * dt;
+      if (d.y > this.ch) { d.y = -d.l; d.x = Math.random() * (this.cw + 60) - 60; }
+      if (d.x > this.cw) d.x -= this.cw + 60;
+      ctx.moveTo(d.x * dpr, d.y * dpr);
+      ctx.lineTo((d.x - d.l * sl) * dpr, (d.y - d.l) * dpr);
+    }
+    ctx.stroke();
+    // Бризки на землі.
+    const n = Math.round(this.rainA * 6);
+    for (let i = 0; i < n; i++) {
+      const x = this.vx0 + Math.random() * (this.vx1 - this.vx0), y = this.vy0 + Math.random() * (this.vy1 - this.vy0);
+      fx.add(K.SPLASH, x, y, 0, 0, 0, 0, 0.25, 1);
+    }
+  }
+
+  drawBolts() {
+    for (const b of this.fx.bolts) {
+      const k = b.t / b.dur;
+      if (Math.floor(b.t * 30) % 3 === 2) continue;
+      const col = k < 0.5 ? '#ffffff' : '#c8d8ff';
+      for (let i = 1; i < b.pts.length; i++) this.line(b.pts[i - 1][0], b.pts[i - 1][1], b.pts[i][0], b.pts[i][1], col);
+      for (let i = 1; i < b.br.length; i++) this.line(b.br[i - 1][0], b.br[i - 1][1], b.br[i][0], b.br[i][1], '#aabfff');
+    }
+  }
+
+  drawVignette() {
+    const W = this.cv.width, H = this.cv.height;
+    if (!this.vig || this.vig.width !== W || this.vig.height !== H) {
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const x = c.getContext('2d');
+      const g = x.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.hypot(W, H) * 0.6);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, 'rgba(4,8,16,0.42)');
+      x.fillStyle = g;
+      x.fillRect(0, 0, W, H);
+      this.vig = c;
+    }
+    this.ctx.drawImage(this.vig, 0, 0);
+  }
+
   airVisible(u) { return u.side === 0 || u.seen[0] || this.sim.opts.reveal; }
+  airSprite(u) {
+    if (u.kind === 'decoy' && u.side !== 0 && !u.ident[0] && !this.sim.opts.reveal) return 'kam';
+    return u.kind;
+  }
 
   drawAirShadows() {
     for (const u of this.sim.air) {
       if (!this.airVisible(u) || !this.inView(u.x, u.y) || u.z < 1) continue;
-      const name = u.kind === 'ball' ? 'ball' : u.kind;
-      this.sp(shadowRot(name, u.side, u.ang), u.x + u.z * 0.35, u.y + u.z * 0.25);
+      this.sp(shadowRot(this.airSprite(u), u.side, u.ang), u.x + u.z * 0.35, u.y + u.z * 0.25);
     }
   }
 
@@ -314,14 +559,18 @@ export class Renderer {
       } else if (u.kind === 'ball') {
         fx.add(K.TRAIL, u.x - Math.cos(u.ang) * 2, u.y - Math.sin(u.ang) * 2, u.z, 0, 0, 0, 1.8, 1);
         fx.add(K.FLAME, u.x - Math.cos(u.ang) * 2.5, u.y - Math.sin(u.ang) * 2.5, u.z, 0, 0, 0, 0.1, 1);
+      } else if (u.kind === 'intr') {
+        if (fxChance(fx, 0.5)) fx.add(K.TRAIL, u.x - Math.cos(u.ang) * 2, u.y - Math.sin(u.ang) * 2, u.z, 0, 0, 0, 0.5, 1);
       } else if (u.jam > 0 && fxChance(fx, 0.6)) {
         fx.add(K.DSMOKE, u.x, u.y, u.z, 0, 0, 0, 1, 1);
         if (fxChance(fx, 0.3)) fx.add(K.JAM, u.x, u.y, u.z, (fx.rnd() - 0.5) * 8, (fx.rnd() - 0.5) * 8, 2, 0.3, 1);
       }
       if (!this.inView(u.x, sy)) continue;
-      const name = u.kind;
-      this.sp(sprRot(name, u.side, u.ang), u.x, sy);
-      if (u.kind === 'kam' && Math.floor(t * 4 + u.id) % 3 === 0) this.px(u.x - Math.cos(u.ang) * 3 - 0.5, sy - Math.sin(u.ang) * 3 - 0.5, u.side === 0 ? '#9fd0ff' : '#ff6060');
+      const name = this.airSprite(u);
+      const ghost = u.kind === 'decoy' && u.side !== 0 && u.ident[0];
+      this.sp(sprRot(name, u.side, u.ang), u.x, sy, ghost ? 0.55 : undefined);
+      if (ghost && Math.floor(t * 2) % 2) this.px(u.x - 0.5, sy - 5.5, '#ffffff');
+      if ((u.kind === 'kam' || u.kind === 'decoy') && Math.floor(t * 4 + u.id) % 3 === 0) this.px(u.x - Math.cos(u.ang) * 3 - 0.5, sy - Math.sin(u.ang) * 3 - 0.5, u.side === 0 ? '#9fd0ff' : '#ff6060');
     }
   }
 
@@ -346,7 +595,7 @@ export class Renderer {
       if (!this.inView(x, y, 4)) continue;
       const s = fx.size(i);
       ctx.fillStyle = fx.color(i);
-      if (k === K.BULLET) {
+      if (k === K.BULLET || k === K.MBULLET) {
         const vx = fx.vx[i], vy = fx.vy[i], L = Math.hypot(vx, vy) || 1;
         ctx.fillRect(Math.round(this.ox + x * S), Math.round(this.oy + y * S), S, S);
         ctx.fillRect(Math.round(this.ox + (x - (vx / L) * 1.2) * S), Math.round(this.oy + (y - (vy / L) * 1.2) * S), S, S);
@@ -356,28 +605,47 @@ export class Renderer {
     }
   }
 
+  // Кут прожектора: стежить за ціллю або повільно нишпорить небом.
+  beamAng(b) {
+    if (this.sim.time - (b.track || -9) < 1.2) return b.aim;
+    const base = b.side === 0 ? -Math.PI / 2 : Math.PI / 2;
+    return base + Math.sin(b.sweep * 0.9 + b.id) * 1.1;
+  }
+
   drawNight(amb, t) {
     const { lx, lc, map, sim, fx, ctx } = this;
     const S = this.S;
-    const d = amb.d;
+    const d = amb.d, night = amb.night;
     lx.globalCompositeOperation = 'source-over';
     lx.fillStyle = `rgb(${amb.c[0] | 0},${amb.c[1] | 0},${amb.c[2] | 0})`;
     lx.fillRect(0, 0, map.W, map.H);
     lx.globalCompositeOperation = 'lighter';
     const L = (x, y, r, col, a) => {
-      if (!this.inView(x, y, r + 2)) return;
+      if (!this.inView(x, y, r + 2) || a <= 0.01) return;
       const c = light(r, col);
-      lx.globalAlpha = a;
+      lx.globalAlpha = Math.min(1, a);
       lx.drawImage(c, Math.round(x - r), Math.round(y - r));
     };
+    const pfOf = (c) => (c.owner < 2 ? sim.pf(c.owner) : 1);
     for (const c of sim.cities) {
-      const pw = c.integ / 100;
-      L(c.x, c.y, c.r + 7, '#a8803c', d * (0.35 + pw * 0.5));
+      const pw = (c.integ / 100) * (0.2 + 0.8 * pfOf(c));
+      L(c.x, c.y, c.r + 7, '#a8803c', night * (0.3 + pw * 0.55));
     }
+    const beams = [];
     for (const b of sim.blds) {
-      if (b.side !== 0 && !b.seen[0] && !sim.opts.reveal) continue;
+      if (!this.vis(b) || !b.done) continue;
       L(b.x, b.y, 7, '#8a8a70', d * 0.6);
       if (sim.time - b.fireT < 0.15) L(b.x, b.y, 12, '#ffc070', d);
+      if ((b.type === 'aa' || b.type === 'mfg') && night > 0.3) {
+        const a = this.beamAng(b);
+        const len = 34;
+        if (this.inView(b.x, b.y, len)) {
+          lx.globalAlpha = Math.min(1, night * 0.95);
+          lx.drawImage(beam(len, a, '#fff0c8'), Math.round(b.x - len), Math.round(b.y - len));
+          beams.push([b, a, len]);
+        }
+      }
+      if (b.type === 'power' && b.side === 0) L(b.x - 2, b.y - 3, 5, '#ffd080', night * 0.5);
     }
     for (const f of fx.flashes) {
       const k = 1 - f.t / f.dur;
@@ -393,21 +661,29 @@ export class Renderer {
       const k = fx.k[i];
       if (k === K.FIRE) L(fx.x[i], fx.y[i] - fx.z[i] * 0.6, 5, '#d06020', d * 0.5);
     }
+    if (night > 0.5 && this.cars) {
+      for (const c of this.cars) if (!c.hide && c.x !== undefined) L(c.x + c.hx * 3, c.y + c.hy * 3, 3, '#c8b070', night * 0.5);
+    }
     for (const b of fx.burns) L(b.x, b.y, 10, '#e07028', d * 0.8);
     for (const b of fx.balls) L(b.x, b.y, b.r * 3, '#ffa040', d * (1 - b.t / b.dur));
     lx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'multiply';
     ctx.drawImage(lc, this.ox, this.oy, map.W * S, map.H * S);
     ctx.globalCompositeOperation = 'lighter';
-    // Вікна (частина гасне, якщо місто побите).
+    // Видимі промені в повітрі.
+    for (const [b, a, len] of beams) {
+      ctx.globalAlpha = night * 0.13;
+      ctx.drawImage(beam(len, a, '#fff0c8'), Math.round(this.ox + (b.x - len) * S), Math.round(this.oy + (b.y - len) * S), (len * 2 + 1) * S, (len * 2 + 1) * S);
+    }
+    // Вікна (гаснуть, якщо місто побите або бракує енергії).
     for (const c of sim.cities) {
       if (!this.inView(c.x, c.y, c.r + 4)) continue;
-      const pw = c.integ / 100;
+      const pw = (c.integ / 100) * (0.15 + 0.85 * pfOf(c));
       c.lights.forEach(([x, y], k) => {
         const h = hash2(x, y, 5);
         if (h > pw * 0.9 + 0.08) return;
         const fl = hash2(k, Math.floor(t * 0.5 + h * 10), 3) < 0.04 ? 0.3 : 1;
-        ctx.globalAlpha = d * 0.85 * fl;
+        ctx.globalAlpha = night * 0.85 * fl;
         this.px(x, y, h < 0.3 ? '#ffe9a8' : h < 0.6 ? '#ffd37a' : '#ffbb66');
       });
     }
@@ -418,8 +694,7 @@ export class Renderer {
       this.sp(fireball(b.r * (k < 0.25 ? 0.6 + k * 1.6 : 1 - (k - 0.25) * 0.5), k), b.x, b.y, d * 0.6);
     }
     for (const b of sim.blds) {
-      if (b.side !== 0 && !b.seen[0] && !sim.opts.reveal) continue;
-      if (!b.done) continue;
+      if (!this.vis(b) || !b.done) continue;
       if (Math.floor(t * 1.5 + b.id) % 2) this.px(b.x + 3.5, b.y - 4.5, b.side === 0 ? '#60b0ff' : '#ff4040');
     }
     for (const u of sim.air) {
@@ -432,12 +707,27 @@ export class Renderer {
   }
 
   drawOverlays(view, t) {
-    const { sim } = this;
+    const { sim, fx } = this;
     const sel = view.sel;
     const blink = Math.floor(t * 3) % 2;
+    // Активні здібності.
+    const S0 = sim.sides[0];
+    if (S0.shelterT > sim.time) {
+      const k = Math.sin(t * 6) * 0.5 + 0.5;
+      for (const c of sim.cities) if (c.owner === 0 && this.inView(c.x, c.y, c.r + 8)) this.sp(ring(c.r + 3, '#7cc8ff', true), c.x, c.y, 0.5 + k * 0.4);
+    }
+    for (const s of S0.sats) {
+      this.sp(ring(s.r, '#9cffc4', true), s.x, s.y, 0.55);
+      const left = s.until - sim.time;
+      if (left < 3 && blink) this.sp(ring(s.r, '#ffffff', true), s.x, s.y, 0.4);
+    }
+    for (const s of fx.scans) {
+      const a = (s.t / s.dur) * Math.PI * 4;
+      this.line(s.x, s.y, s.x + Math.cos(a) * s.r, s.y + Math.sin(a) * s.r, 'rgba(160,255,200,0.7)');
+    }
     if (sel && !sel.obj.dead) {
       const o = sel.obj;
-      const r = sel.kind === 'city' ? o.r + 3 : 6;
+      const r = sel.kind === 'city' ? o.r + 3 : 7;
       const col = '#ffffff';
       const k = 2;
       for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
@@ -447,11 +737,25 @@ export class Renderer {
           this.px(cx - 0.5, cy - 0.5 - sy * i, col);
         }
       }
+      if (sel.kind === 'bld' && o.dest) {
+        this.line(o.x, o.y, o.dest[0], o.dest[1], 'rgba(140,220,255,0.8)', 2);
+        this.sp(ring(2 + (blink ? 1 : 0), '#8cdcff'), o.dest[0], o.dest[1]);
+      }
     }
     if (view.ghost) {
       const g = view.ghost;
-      this.sp(spr(g.type, 0), g.x, g.y, 0.75);
-      if (!g.ok) this.sp(whiteOf(g.type, 0), g.x, g.y, blink ? 0.45 : 0.25);
+      const ty = g.type === 'mfg' ? 'truck' : g.type;
+      this.sp(spr(ty, 0), g.x, g.y, 0.75);
+      if (!g.ok) this.sp(whiteOf(ty, 0), g.x, g.y, blink ? 0.45 : 0.25);
+    }
+    if (view.satGhost) {
+      const g = view.satGhost;
+      this.sp(disc(70, 'rgba(150,255,190,0.08)'), g.x, g.y);
+      this.sp(ring(70, '#9cffc4', true), g.x, g.y, 0.9);
+    }
+    if (view.moveHint) {
+      const m = view.moveHint;
+      this.sp(ring(3, m.ok ? '#8dff9c' : '#ff6b6b'), m.x, m.y);
     }
     if (view.target) {
       const tg = view.target;
@@ -476,10 +780,15 @@ export class Renderer {
       const p = v.pos[0];
       if (p) this.line(p[0], p[1], c.x, c.y, 'rgba(140,200,255,0.6)', 2);
     }
+    // Відома ціль масованого удару.
+    if (view.massMark && view.massMark.until > sim.time) {
+      const m = view.massMark;
+      this.sp(ring(10 + (blink ? 2 : 0), '#ff4040', true), m.x, m.y, 0.9);
+    }
   }
 
   drawLabels(view, t) {
-    const { ctx, sim } = this;
+    const { ctx, sim, fx } = this;
     const dpr = this.dpr;
     const small = this.cam.z < 2;
     const fs = Math.round((small ? 10 : 11.5) * dpr);
@@ -491,12 +800,17 @@ export class Renderer {
       if (!this.inView(c.x, c.y, 40)) continue;
       const [sx, sy0] = this.toScreen(c.x + 0.5, c.y - c.r - 2);
       const sx2 = Math.round(sx * dpr), sy = Math.round(sy0 * dpr);
+      const dark = c.owner < 2 && sim.pf(c.owner) < 0.6 && sim.night();
       const name = (c.cap ? '★ ' : '') + c.name;
       ctx.lineWidth = 3 * dpr;
       ctx.strokeStyle = 'rgba(8,10,14,0.85)';
       ctx.strokeText(name, sx2, sy);
       ctx.fillStyle = SIDES[c.owner].light;
       ctx.fillText(name, sx2, sy);
+      if (dark && c.owner === 0 && Math.floor(t * 1.5) % 2) {
+        ctx.fillStyle = '#ffd24a';
+        ctx.fillText('⚡', sx2 - Math.round(ctx.measureText(name).width / 2 + 8 * dpr), sy);
+      }
       const sel = view.sel && view.sel.obj === c;
       if (c.integ < 99.5 || sel || this.cam.z > 3.2) {
         const bw = Math.round(30 * dpr), bh = Math.max(2, Math.round(3 * dpr));
@@ -506,10 +820,7 @@ export class Renderer {
         const f = c.integ / 100;
         ctx.fillStyle = f > 0.6 ? '#5fe06a' : f > 0.35 ? '#f2c53a' : '#ff5050';
         ctx.fillRect(bx, by, Math.round(bw * f), bh);
-        if (c.owner !== 2) {
-          const thr = 55 / 100;
-          if (c.owner === 1) { ctx.fillStyle = '#ffffff'; ctx.fillRect(bx + Math.round(bw * thr), by - dpr, Math.max(1, dpr), bh + 2 * dpr); }
-        }
+        if (c.owner === 1) { ctx.fillStyle = '#ffffff'; ctx.fillRect(bx + Math.round(bw * 0.55), by - dpr, Math.max(1, dpr), bh + 2 * dpr); }
       }
       const inc = sim.conv.find((v) => v.to === c.id);
       if (inc && Math.floor(t * 2) % 2) {
@@ -517,6 +828,19 @@ export class Renderer {
         ctx.fillText('⚑', sx2 + Math.round((ctx.measureText(name).width / 2) + 8 * dpr), sy);
       }
     }
+    // Спливні написи (премії, звання).
+    ctx.font = `700 ${Math.round(11 * dpr)}px "Pixelify Sans", monospace`;
+    for (const tx of fx.texts) {
+      const k = tx.t / tx.dur;
+      const [sx, sy] = this.toScreen(tx.x, tx.y - k * 6);
+      ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1;
+      ctx.lineWidth = 3 * dpr;
+      ctx.strokeStyle = 'rgba(8,10,14,0.85)';
+      ctx.strokeText(tx.text, Math.round(sx * dpr), Math.round(sy * dpr));
+      ctx.fillStyle = tx.color;
+      ctx.fillText(tx.text, Math.round(sx * dpr), Math.round(sy * dpr));
+    }
+    ctx.globalAlpha = 1;
   }
 
   drawThreats(view, t) {
@@ -526,7 +850,7 @@ export class Renderer {
     const cx = this.cw / 2, cy = (top + bot) / 2;
     const groups = new Map();
     for (const u of sim.air) {
-      if (u.side === 0 || !u.seen[0]) continue;
+      if (u.side === 0 || !u.seen[0] || u.kind === 'intr') continue;
       const [x, y] = this.toScreen(u.x, u.y - u.z * 0.6);
       if (x > left && x < right && y > top && y < bot) continue;
       const a = Math.atan2(y - cy, x - cx);
@@ -595,8 +919,12 @@ export class Renderer {
       dot(c.x, c.y, SIDES[c.owner].a, c.cap ? 5 : 4);
     }
     for (const b of sim.blds) {
-      if (b.side === 0) dot(b.x, b.y, '#cfe6ff', 2);
+      if (b.side === 0) dot(b.x, b.y, b.type === 'power' ? '#ffd24a' : '#cfe6ff', 2);
       else if (sim.sides[0].known.has(b.id)) dot(b.x, b.y, '#ff9090', 2);
+    }
+    for (const s of sim.sides[0].sats) {
+      mx.strokeStyle = 'rgba(160,255,200,0.8)';
+      mx.beginPath(); mx.arc(s.x * kx, s.y * ky, s.r * kx, 0, Math.PI * 2); mx.stroke();
     }
     const blink = Math.floor(performance.now() / 250) % 2;
     for (const u of sim.air) {

@@ -1,6 +1,6 @@
 // Піксельні частинки: вогонь, дим, уламки, трасери, ударні хвилі, спалахи.
 const MAX = 3200;
-export const K = { FIRE: 0, SMOKE: 1, DEBRIS: 2, SPARK: 3, TRAIL: 4, DUST: 5, WATER: 6, EMBER: 7, FLAME: 8, DSMOKE: 9, BULLET: 10, JAM: 11, GOLD: 12 };
+export const K = { FIRE: 0, SMOKE: 1, DEBRIS: 2, SPARK: 3, TRAIL: 4, DUST: 5, WATER: 6, EMBER: 7, FLAME: 8, DSMOKE: 9, BULLET: 10, JAM: 11, GOLD: 12, STEAM: 13, SPLASH: 14, HEAL: 15, MBULLET: 16 };
 
 const RAMP = {
   [K.FIRE]: ['#5a2a1a', '#a8341a', '#e2621c', '#ffa030', '#ffd860', '#fff6c0'],
@@ -16,8 +16,12 @@ const RAMP = {
   [K.BULLET]: ['#ffb040', '#ffe890'],
   [K.JAM]: ['#3aa0ff', '#9ad8ff', '#ffffff'],
   [K.GOLD]: ['#c89020', '#ffd040', '#fff4b0'],
+  [K.STEAM]: ['rgba(230,234,238,0.25)', 'rgba(236,240,244,0.5)', '#e8ecef', '#f4f6f8'],
+  [K.SPLASH]: ['rgba(200,225,245,0.35)', 'rgba(220,238,250,0.7)'],
+  [K.HEAL]: ['#3aa860', '#7cf09a', '#e0ffe8'],
+  [K.MBULLET]: ['#ffd070', '#fff4c0'],
 };
-export const EMISSIVE = new Set([K.FIRE, K.SPARK, K.EMBER, K.FLAME, K.BULLET, K.JAM, K.GOLD]);
+export const EMISSIVE = new Set([K.FIRE, K.SPARK, K.EMBER, K.FLAME, K.BULLET, K.JAM, K.GOLD, K.HEAL, K.MBULLET]);
 
 export class FX {
   constructor() {
@@ -30,12 +34,17 @@ export class FX {
     this.flashes = [];
     this.burns = [];
     this.balls = [];
+    this.texts = [];
+    this.delayed = [];
+    this.bolts = [];
+    this.scans = [];
+    this.flashAll = 0;
     this.shake = 0;
     this.wind = [3, -1.2];
     this.seed = 1;
   }
   rnd() { this.seed = (this.seed * 16807) % 2147483647; return (this.seed - 1) / 2147483646; }
-  clear() { this.n = 0; this.rings.length = 0; this.flashes.length = 0; this.burns.length = 0; this.balls.length = 0; }
+  clear() { this.n = 0; this.rings.length = 0; this.flashes.length = 0; this.burns.length = 0; this.balls.length = 0; this.texts.length = 0; this.delayed.length = 0; this.bolts.length = 0; this.scans.length = 0; this.flashAll = 0; }
 
   add(k, x, y, z, vx, vy, vz, life, s = 1) {
     if (this.n >= MAX) return;
@@ -95,7 +104,7 @@ export class FX {
         continue;
       }
       const k = this.k[i];
-      if (k === K.SMOKE || k === K.DSMOKE || k === K.TRAIL || k === K.DUST || k === K.EMBER) {
+      if (k === K.SMOKE || k === K.DSMOKE || k === K.TRAIL || k === K.DUST || k === K.EMBER || k === K.STEAM) {
         const drag = 1 - Math.min(1, dt * 1.6);
         this.vx[i] = this.vx[i] * drag + wx * dt * 1.2;
         this.vy[i] = this.vy[i] * drag + wy * dt * 1.2;
@@ -107,7 +116,7 @@ export class FX {
         const drag = 1 - Math.min(1, dt * 4);
         this.vx[i] *= drag; this.vy[i] *= drag;
         this.vz[i] = this.vz[i] * drag + 4 * dt;
-      } else if (k === K.SPARK || k === K.JAM || k === K.GOLD) {
+      } else if (k === K.SPARK || k === K.JAM || k === K.GOLD || k === K.HEAL) {
         this.vz[i] -= g * 0.6 * dt;
       }
       this.x[i] += this.vx[i] * dt;
@@ -128,6 +137,41 @@ export class FX {
     }
     this.burns = this.burns.filter((b) => b.t > 0);
     this.shake = Math.max(0, this.shake - dt * 4);
+    this.flashAll = Math.max(0, this.flashAll - dt * 5);
+    for (const t of this.texts) t.t += dt;
+    this.texts = this.texts.filter((t) => t.t < t.dur);
+    for (const b of this.bolts) b.t += dt;
+    this.bolts = this.bolts.filter((b) => b.t < b.dur);
+    for (const s of this.scans) s.t += dt;
+    this.scans = this.scans.filter((s) => s.t < s.dur);
+    for (const d of this.delayed) {
+      d.t -= dt;
+      if (d.t <= 0) { this.boom(d.x, d.y, d.s); if (d.burn) this.burns.push({ x: d.x, y: d.y, t: 5 + this.rnd() * 4 }); }
+    }
+    this.delayed = this.delayed.filter((d) => d.t > 0);
+  }
+
+  text(x, y, text, color = '#ffd84a', dur = 1.1) { this.texts.push({ x, y, text, color, t: 0, dur }); }
+
+  // Блискавка: ламана від неба до землі.
+  bolt(x, y, small) {
+    const pts = [];
+    let px = x + (this.rnd() - 0.5) * 30, py = y - (small ? 30 : 90);
+    const n = small ? 5 : 9;
+    for (let i = 0; i <= n; i++) {
+      const k = i / n;
+      pts.push([px + (x - px) * k + (i && i < n ? (this.rnd() - 0.5) * 10 : 0), py + (y - py) * k]);
+    }
+    const br = [];
+    if (!small) {
+      const j = 3 + Math.floor(this.rnd() * 3);
+      let bx = pts[j][0], by = pts[j][1];
+      br.push([bx, by]);
+      for (let i = 0; i < 3; i++) { bx += (this.rnd() - 0.3) * 10; by += 6 + this.rnd() * 6; br.push([bx, by]); }
+    }
+    this.bolts.push({ pts, br, t: 0, dur: small ? 0.25 : 0.4, x, y });
+    this.flash(x, y, small ? 18 : 60, '#d8e4ff', small ? 0.25 : 0.5);
+    if (!small) this.flashAll = 1;
   }
 
   color(i) {
@@ -171,7 +215,7 @@ export class FX {
         for (let j = 0; j < 4; j++) {
           const jx = (r() - 0.5) * 6, jy = (r() - 0.5) * 6;
           const vx = ((dx + jx) / L) * spd, vy = ((dy + jy) / L) * spd;
-          this.add(K.BULLET, e.x, e.y - 1.5, 2, vx, vy, 0, L / spd + j * 0.03, 1);
+          this.add(e.mfg ? K.MBULLET : K.BULLET, e.x, e.y - 1.5, 2, vx, vy, 0, L / spd + j * 0.03, 1);
         }
         this.flash(e.x, e.y, 5, '#ffd080', 0.08);
         break;
@@ -182,6 +226,19 @@ export class FX {
       case 'upgrade': this.ring(e.x, e.y, 7, 'rgba(255,220,90,0.95)', 0.5); this.burst(K.GOLD, e.x, e.y, 3, 12, 10, 0.7, 8); break;
       case 'capture': this.ring(e.x, e.y, 22, e.side === 0 ? 'rgba(90,170,255,0.95)' : 'rgba(255,90,90,0.95)', 0.9); this.burst(K.GOLD, e.x, e.y, 4, 20, 14, 0.9, 10); break;
       case 'convoy': this.burst(K.DUST, e.x, e.y, 0, 8, 5, 1.2); break;
+      case 'chain':
+        this.boom(e.x, e.y, 2.4);
+        this.burns.push({ x: e.x, y: e.y, t: 9 + r() * 4 });
+        for (let i = 0; i < 4; i++) this.delayed.push({ x: e.x + (r() - 0.5) * 9, y: e.y + (r() - 0.5) * 9, s: 0.6 + r() * 0.8, t: 0.25 + i * 0.22 + r() * 0.2, burn: i === 1 });
+        this.burst(K.EMBER, e.x, e.y, 2, 20, 16, 1.6, 16);
+        break;
+      case 'lightning': this.bolt(e.x, e.y, e.small); break;
+      case 'bounty': this.text(e.x, e.y - 3, '+' + e.v); break;
+      case 'shelter': this.ring(e.x, e.y, e.r + 5, 'rgba(120,200,255,0.95)', 0.9); this.burst(K.JAM, e.x, e.y, 4, 10, 8, 0.6, 4); break;
+      case 'sat': this.ring(e.x, e.y, e.r, 'rgba(160,255,200,0.9)', 1.2); this.scans.push({ x: e.x, y: e.y, r: e.r, t: 0, dur: 1.4 }); break;
+      case 'repairOne': this.burst(K.HEAL, e.x, e.y, 4, 8, 6, 0.8, 8); this.ring(e.x, e.y, 6, 'rgba(120,255,150,0.9)', 0.5); break;
+      case 'rank': this.ring(e.x, e.y, 8, 'rgba(255,220,90,0.95)', 0.7); this.burst(K.GOLD, e.x, e.y, 4, 16, 10, 0.8, 10); this.text(e.x, e.y - 8, '★', '#ffd84a', 1.4); break;
+      case 'ilaunch': this.burst(K.SMOKE, e.x, e.y, 1, 4, 3, 0.6, 2); break;
       default: break;
     }
   }

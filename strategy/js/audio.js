@@ -22,6 +22,24 @@ export const Sound = {
   resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); },
   setOn(v) { this.on = v; if (this.master) this.master.gain.value = v ? 0.55 : 0; },
 
+  // Фоновий шум дощу: гучність залежить від сили дощу.
+  setRain(k) {
+    if (!this.ctx) return;
+    if (!this.rainSrc) {
+      const s = this.ctx.createBufferSource();
+      s.buffer = this.noise; s.loop = true;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = 2200; f.Q.value = 0.4;
+      const g = this.ctx.createGain();
+      g.gain.value = 0;
+      s.connect(f).connect(g).connect(this.master);
+      s.start();
+      this.rainSrc = s; this.rainG = g;
+    }
+    const v = Math.max(0, Math.min(1, k)) * 0.09;
+    this.rainG.gain.setTargetAtTime(v, this.ctx.currentTime, 0.6);
+  },
+
   env(g, t, a, peak, dec) {
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + a);
@@ -66,7 +84,7 @@ export const Sound = {
   play(kind, vol = 1, pan = 0) {
     if (!this.ctx || !this.on || vol < 0.02) return;
     const now = this.ctx.currentTime;
-    const gap = { tracer: 0.07, boom: 0.05, smallboom: 0.05, airburst: 0.05, dlaunch: 0.12, click: 0.03 }[kind] || 0.02;
+    const gap = { tracer: 0.07, boom: 0.05, smallboom: 0.05, airburst: 0.05, dlaunch: 0.12, click: 0.03, coin: 0.12, ilaunch: 0.1, thunder: 0.5 }[kind] || 0.02;
     if (this.last[kind] && now - this.last[kind] < gap) return;
     this.last[kind] = now;
     const o = this.out(vol, pan);
@@ -133,6 +151,34 @@ export const Sound = {
       }
       case 'click':
         this.tone(t, 'square', 880, 700, 0.04, 0.05, o);
+        break;
+      case 'thunder':
+        this.noiseHit(t, 2.6, 900, 40, 'lowpass', 1, o, 0.5);
+        this.noiseHit(t + 0.15, 1.8, 400, 30, 'lowpass', 0.8, o, 0.5);
+        break;
+      case 'tech':
+        [659, 784, 988, 1318].forEach((f, i) => this.tone(t + i * 0.08, 'triangle', f, f, 0.18, 0.08, o));
+        break;
+      case 'abil':
+        this.tone(t, 'sawtooth', 220, 880, 0.35, 0.06, o);
+        this.tone(t + 0.05, 'square', 440, 1320, 0.25, 0.04, o);
+        break;
+      case 'rank':
+        [784, 1046].forEach((f, i) => this.tone(t + i * 0.09, 'square', f, f, 0.12, 0.06, o));
+        break;
+      case 'powerdown':
+        this.tone(t, 'sawtooth', 300, 40, 1.1, 0.12, o);
+        this.noiseHit(t, 0.3, 3000, 800, 'bandpass', 0.2, o);
+        break;
+      case 'warn':
+        [880, 660, 880, 660].forEach((f, i) => this.tone(t + i * 0.18, 'square', f, f, 0.14, 0.07, o));
+        break;
+      case 'ilaunch':
+        this.noiseHit(t, 0.25, 1600, 3200, 'bandpass', 0.18, o, 1);
+        break;
+      case 'coin':
+        this.tone(t, 'square', 1320, 1320, 0.05, 0.03, o);
+        this.tone(t + 0.05, 'square', 1760, 1760, 0.07, 0.03, o);
         break;
       case 'error':
         this.tone(t, 'square', 220, 180, 0.12, 0.07, o);
