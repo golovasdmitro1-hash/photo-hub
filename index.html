@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Шершень FPV-фронт</title>
+<meta name="claude:search" content="Тривимірна гра про бойові дрони на передовій: гравець керує бомбером, FPV-камікадзе або важким дроном і знищує ворожу техніку. Картинка як з FPV-окулярів із перешкодами, вибухами, димом і полями з лісосмугами. Місії з колонами, артилерією, станціями РЕБ, зенітками та перехоплювачами, ангар покращень і режим вільного полювання. Схоже на симулятор дрона або аркадний військовий екшен.">
+<meta name="theme-color" content="#1b2215">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Rubik:wght@400;500;700&family=Russo+One&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="c"></canvas>
+
+  <div id="hud" hidden>
+    <div class="osd tl">
+      <div class="bat"><span id="oBat">БАТ 100%</span><div class="bar"><i id="oBatBar"></i></div></div>
+      <div id="oHp">КОРПУС 100%</div>
+      <ul id="oObj"></ul>
+    </div>
+    <div class="osd tc">
+      <div id="oHead">ПН 000°</div>
+      <div class="base"><b id="oBaseA">▲</b><span id="oBase">БАЗА 0 м</span></div>
+    </div>
+    <div class="osd tr">
+      <div id="oSig">СИГНАЛ 100%</div>
+      <div id="oTime">00:00</div>
+      <div id="oDrones">ДРОНИ</div>
+    </div>
+    <div class="osd ml"><div id="oAlt">ВИС 0 м</div><div id="oVs">▲ 0.0 м/с</div></div>
+    <div class="osd mr"><div id="oSpd">0 км/г</div><div id="oWind">ВІТЕР 0 м/с</div></div>
+    <div class="osd bc"><div id="oAmmo"></div><div id="oMode"></div></div>
+    <div id="cross"><i></i><i></i><i></i><i></i></div>
+    <div id="impact" hidden></div>
+    <div id="marks"></div>
+    <div id="oWarn" hidden></div>
+    <div id="oMsgs"></div>
+    <div id="hint" hidden></div>
+    <canvas id="mini" width="180" height="180"></canvas>
+  </div>
+
+  <div id="touch" hidden>
+    <div id="zl" class="zone"><div id="bl" class="stick"><i id="kl"></i></div></div>
+    <div id="zr" class="zone"><div id="br" class="stick"><i id="kr"></i></div></div>
+    <button id="tFire" class="tb fire" aria-label="Скид">Скид</button>
+    <button id="tCam" class="tb" aria-label="Нахил камери">Кам</button>
+    <button id="tView" class="tb" aria-label="Вид">Вид</button>
+    <button id="tPause" class="tb pause" aria-label="Пауза">II</button>
+  </div>
+
+  <div id="lost" hidden><b id="lostT">НЕМАЄ СИГНАЛУ</b><span id="lostS"></span></div>
+
+  <section class="screen menu" id="sMenu" hidden>
+    <div class="panel">
+      <h1>Шершень</h1>
+      <p class="sub">Бойові дрони на передовій. Бомбери, FPV-камікадзе, РЕБ, зенітки та колони техніки.</p>
+      <nav>
+        <button id="bPlay" class="primary">Місії</button>
+        <button id="bHunt">Вільне полювання</button>
+        <button id="bHangar">Ангар</button>
+        <button id="bSettings">Налаштування</button>
+        <button id="bHelp">Як грати</button>
+      </nav>
+      <p class="money">Бюджет підрозділу <b id="mMoney">0 ₴</b></p>
+    </div>
+  </section>
+
+  <section class="screen" id="sMissions" hidden>
+    <div class="sheet">
+      <header><h2>Місії</h2><button class="back" data-back="sMenu">Назад</button></header>
+      <div id="missionList" class="cards"></div>
+    </div>
+  </section>
+
+  <section class="screen" id="sBrief" hidden>
+    <div class="sheet">
+      <header><h2 id="brName">Місія</h2><button class="back" id="brBack">Назад</button></header>
+      <p id="brMeta" class="meta"></p>
+      <p id="brText" class="lead"></p>
+      <h3>Завдання</h3>
+      <ul id="brObj" class="obj"></ul>
+      <h3>Оберіть дрон</h3>
+      <div id="brDrones" class="drones"></div>
+      <div class="actions"><button id="brStart" class="primary">Старт</button></div>
+    </div>
+  </section>
+
+  <section class="screen" id="sHangar" hidden>
+    <div class="sheet">
+      <header><h2>Ангар</h2><button class="back" data-back="sMenu">Назад</button></header>
+      <p class="meta">Бюджет підрозділу <b id="hMoney">0 ₴</b>. Покращення діють на всі дрони.</p>
+      <div id="upList" class="ups"></div>
+      <h3>Дрони</h3>
+      <div id="hDrones" class="drones static"></div>
+    </div>
+  </section>
+
+  <section class="screen" id="sSettings" hidden>
+    <div class="sheet narrow">
+      <header><h2>Налаштування</h2><button class="back" id="setBack">Назад</button></header>
+      <div class="row"><span>Якість графіки</span><div id="qBtns" class="seg"></div></div>
+      <p class="note" id="qNote">Рельєф і тіні оновляться з наступною місією.</p>
+      <label class="row" for="sSens"><span>Чутливість повороту</span><input id="sSens" type="range" min="0.4" max="2.5" step="0.1"></label>
+      <label class="row" for="sVol"><span>Гучність</span><input id="sVol" type="range" min="0" max="1" step="0.05"></label>
+      <label class="row" for="sFx"><span>Перешкоди FPV-камери</span><input id="sFx" type="range" min="0" max="1.5" step="0.1"></label>
+      <label class="row" for="sInv"><span>Інвертувати рух уперед</span><input id="sInv" type="checkbox"></label>
+      <label class="row" for="sMarks"><span>Мітки цілей</span><input id="sMarks" type="checkbox"></label>
+      <div class="actions"><button id="sReset" class="ghost">Скинути прогрес</button></div>
+    </div>
+  </section>
+
+  <section class="screen" id="sHelp" hidden>
+    <div class="sheet">
+      <header><h2>Як грати</h2><button class="back" data-back="sMenu">Назад</button></header>
+      <div class="help">
+        <div>
+          <h3>Клавіатура й миша</h3>
+          <dl>
+            <dt>W / S</dt><dd>уперед і назад</dd>
+            <dt>A / D</dt><dd>убік</dd>
+            <dt>Q / E, ← →, миша</dt><dd>поворот (клік захоплює мишу)</dd>
+            <dt>Пробіл / Shift</dt><dd>набір і зниження висоти</dd>
+            <dt>F, Enter, клік</dt><dd>скид або детонація FPV</dd>
+            <dt>C, права кнопка</dt><dd>нахил камери</dd>
+            <dt>V</dt><dd>вид ззовні</dd>
+            <dt>Esc / P · M</dt><dd>пауза · звук</dd>
+          </dl>
+        </div>
+        <div>
+          <h3>Телефон і геймпад</h3>
+          <dl>
+            <dt>Лівий стік</dt><dd>висота й поворот, як на пульті Mode 2</dd>
+            <dt>Правий стік</dt><dd>рух уперед, назад і вбік</dd>
+            <dt>«Скид»</dt><dd>скинути боєприпас або підірвати FPV</dd>
+            <dt>Геймпад</dt><dd>A або RT — скид, Y — камера, X — вид</dd>
+          </dl>
+          <h3>Поради</h3>
+          <ul>
+            <li>Помаранчеве коло показує, куди впаде скид з урахуванням швидкості та вітру. Зелене — під колом ціль.</li>
+            <li>Влучання в дах пробиває броню сильніше, ніж вибух поруч.</li>
+            <li>Зенітки б’ють до 430 м. Заходь низько через лісосмуги або знищ їх першими.</li>
+            <li>Біля станції РЕБ сигнал падає. Знищ її, або атакуй швидко з висоти.</li>
+            <li>Сядь на синє коло бази, щоб безкоштовно перезарядити батарею й скиди.</li>
+            <li>FPV-камікадзе вибухає від удару: ціль у танк зверху або в борт.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen" id="sPause" hidden>
+    <div class="sheet narrow center">
+      <h2>Пауза</h2>
+      <nav>
+        <button id="pResume" class="primary">Продовжити</button>
+        <button id="pRestart">Почати місію знову</button>
+        <button id="pSettings">Налаштування</button>
+        <button id="pExit">Вийти в меню</button>
+      </nav>
+    </div>
+  </section>
+
+  <section class="screen" id="sResult" hidden>
+    <div class="sheet narrow center">
+      <h2 id="rTitle">Завдання виконано</h2>
+      <p id="rStars" class="stars"></p>
+      <p id="rText" class="lead"></p>
+      <dl id="rStats" class="stats"></dl>
+      <nav>
+        <button id="rNext" class="primary">Наступна місія</button>
+        <button id="rRetry">Ще раз</button>
+        <button id="rHangar">Ангар</button>
+        <button id="rMenu">Меню</button>
+      </nav>
+    </div>
+  </section>
+
+  <div id="loading">
+    <div class="ld">
+      <h1>Шершень</h1>
+      <p id="ldText">Завантаження 3D-рушія…</p>
+      <div class="ldbar"><i id="ldBar"></i></div>
+    </div>
+  </div>
+  <div id="rotate" hidden><p>Поверни телефон горизонтально</p></div>
+</div>
+<script>setTimeout(function(){if(!window.__booted){var t=document.getElementById('ldText');if(t)t.textContent='Не вдалося завантажити 3D-рушій. Перевір з’єднання й онови сторінку.';}},30000);</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
