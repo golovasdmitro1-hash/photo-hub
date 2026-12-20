@@ -118,12 +118,17 @@ export class World {
   dispose() {
     this.scene.remove(this.root);
     const shared = new Set(Object.values(M));
+    // iOS тримає пам'ять полотен, доки їх не зменшити до нуля.
+    const free = (t) => { if (!t) return; t.dispose(); const im = t.image; if (im && im.getContext) im.width = im.height = 0; };
     this.root.traverse((c) => {
       if (c.geometry) c.geometry.dispose();
       const mats = Array.isArray(c.material) ? c.material : c.material ? [c.material] : [];
-      for (const m of mats) if (!shared.has(m)) { m.map?.dispose(); m.dispose(); }
+      for (const m of mats) if (!shared.has(m)) { free(m.map); m.dispose(); }
     });
-    for (const o of this.own) o.dispose?.();
+    for (const o of this.own) {
+      if (o.isTexture) free(o);
+      else { if (o.isMaterial) free(o.map); o.dispose?.(); }
+    }
     this.atmo.dispose();
   }
 }

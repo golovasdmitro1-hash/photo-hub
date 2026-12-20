@@ -31,7 +31,7 @@ export class Input {
       if (this.locked) { this.mdx += e.movementX; this.mdy += e.movementY; }
     });
     canvas.addEventListener('mousedown', (e) => {
-      if (!this.enabled) return;
+      if (!this.enabled || document.body.classList.contains('touch')) return;
       if (e.button === 0) {
         if (!this.locked && !this.usedTouch) { this.lock(); return; }
         this.actions.add('fire');

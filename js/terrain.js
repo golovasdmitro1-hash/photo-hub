@@ -324,6 +324,7 @@ export class Terrain {
       g.imageSmoothingEnabled = true;
       g.imageSmoothingQuality = 'high';
       g.drawImage(bc, -HALF, -HALF, HALF * 2, HALF * 2);
+      bc.width = bc.height = 0;
     }
 
     // Ґрунт під лісосмугами.

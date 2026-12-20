@@ -16,7 +16,8 @@
 }
 :root[data-theme=light], :root[data-theme=dark] { color-scheme: dark; }
 * { box-sizing: border-box; min-width: 0; }
-html, body { height: 100%; margin: 0; overflow: hidden; background: var(--olive); color: var(--ink); font: 16px/1.5 var(--ui); -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: var(--olive); color: var(--ink); font: 16px/1.5 var(--ui); -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-text-size-adjust: 100%; }
+:root { --st: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); }
 #app { position: fixed; inset: 0; overflow: hidden; user-select: none; -webkit-user-select: none; touch-action: none; }
 #c { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 [hidden] { display: none !important; }
@@ -185,25 +186,46 @@ nav { display: flex; flex-direction: column; gap: 10px; }
 #tCam { right: 128px; bottom: 56%; }
 #tView { right: 128px; bottom: 40%; }
 .tb.pause { top: max(92px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); width: 48px; height: 48px; }
-body.touch #mini { left: max(12px, env(safe-area-inset-left)); right: auto; bottom: auto; top: 122px; width: 84px; height: 84px; }
-body.touch .ml { left: auto; right: max(14px, env(safe-area-inset-right)); top: 84px; transform: none; text-align: right; }
-body.touch .mr { top: 118px; transform: none; }
-body.touch #hint { top: 52px; font-size: 13px; max-width: 44vw; padding: 6px 12px; }
-body.touch .tb.fire { width: 80px; height: 80px; bottom: 40%; }
-body.touch #tCam, body.touch #tView, body.touch .tb.pause { top: max(8px, env(safe-area-inset-top)); bottom: auto; width: 44px; height: 44px; font-size: 12px; }
-body.touch .tb.pause { right: 136px; }
-body.touch #tCam { right: 186px; }
-body.touch #tView { right: 236px; }
-body.touch #bl, body.touch #br { top: calc(100% - 96px); }
+body.touch #mini { left: max(12px, env(safe-area-inset-left)); right: auto; bottom: auto; top: calc(var(--st) + 122px); width: 84px; height: 84px; }
+body.touch .ml { left: auto; right: max(14px, env(safe-area-inset-right)); top: calc(var(--st) + 84px); transform: none; text-align: right; }
+body.touch .mr { top: calc(var(--st) + 126px); transform: none; }
+body.touch #hint { top: calc(var(--st) + 52px); font-size: 13px; max-width: 40vw; padding: 6px 12px; }
+body.touch .tb.fire { width: 78px; height: 78px; right: max(20px, env(safe-area-inset-right)); bottom: calc(var(--sb) + 20px); }
+body.touch #oObj li { min-width: 0; gap: 10px; justify-content: flex-start; }
+body.touch #tCam, body.touch #tView, body.touch .tb.pause { top: calc(var(--st) + 174px); bottom: auto; width: 42px; height: 42px; font-size: 12px; }
+body.touch .tb.pause { right: max(14px, env(safe-area-inset-right)); }
+body.touch #tCam { right: calc(max(14px, env(safe-area-inset-right)) + 48px); }
+body.touch #tView { right: calc(max(14px, env(safe-area-inset-right)) + 96px); }
+body.touch #bl, body.touch #br { top: calc(100% - var(--sb) - 96px); }
+body.touch #br { left: calc(100% - 220px); }
 body.touch #oMsgs { top: 36%; }
-body.touch .bc { bottom: 8px; }
+body.touch .bc { bottom: calc(var(--sb) + 8px); }
+
+/* Телефон вертикально: стіки внизу під пальцями, кнопки й мінікарта праворуч угорі. */
+@media (orientation: portrait) {
+  body.touch .tl, body.touch .tr, body.touch .tc, body.touch .ml, body.touch .mr { font-size: 12px; }
+  body.touch .tc { top: calc(var(--st) + 128px); }
+  body.touch .ml { left: max(12px, env(safe-area-inset-left)); right: auto; top: calc(var(--st) + 128px); text-align: left; }
+  body.touch .mr { top: calc(var(--st) + 128px); }
+  body.touch #tCam, body.touch #tView, body.touch .tb.pause { top: calc(var(--st) + 76px); width: 40px; height: 40px; font-size: 11px; }
+  body.touch .tb.pause { right: max(10px, env(safe-area-inset-right)); }
+  body.touch #tCam { right: 56px; }
+  body.touch #tView { right: 102px; }
+  body.touch #mini { left: auto; right: max(10px, env(safe-area-inset-right)); top: calc(var(--st) + 176px); width: 80px; height: 80px; }
+  body.touch #hint { top: calc(var(--st) + 178px); left: max(12px, env(safe-area-inset-left)); transform: none; max-width: calc(100% - 124px); font-size: 12px; text-align: left; }
+  body.touch #oMsgs { top: 44%; }
+  body.touch .tb.fire { right: 22px; bottom: calc(var(--sb) + 200px); }
+  body.touch .bc { bottom: calc(var(--sb) + 176px); }
+  body.touch .zone { height: 62%; }
+  body.touch #bl { left: 92px; top: calc(100% - var(--sb) - 110px); }
+  body.touch #br { left: calc(100% - 92px); top: calc(100% - var(--sb) - 110px); }
+}
 
 #loading { position: absolute; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at 50% 60%, #2b3420 0, var(--olive) 70%); text-align: center; padding: 20px; }
 #loading.fade { background: rgba(20, 26, 15, 0.82); }
 .ld p { color: var(--muted); margin: 0 0 14px; }
 .ldbar { width: min(260px, 70vw); height: 6px; margin: 0 auto; background: rgba(235, 228, 203, 0.15); border-radius: 3px; overflow: hidden; }
 .ldbar i { display: block; height: 100%; width: 8%; background: var(--accent); transition: width 0.3s; }
-#rotate { position: absolute; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--olive); font-size: 20px; text-align: center; padding: 24px; }
 
 @media (max-width: 700px) {
   .screen.menu { background: linear-gradient(180deg, rgba(20, 26, 15, 0.5) 0, rgba(20, 26, 15, 0.92) 45%); align-items: flex-end; }

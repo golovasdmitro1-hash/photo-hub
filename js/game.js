@@ -78,6 +78,12 @@ export class Game {
 
   camDist(p) { return this.camera.position.distanceTo(p); }
 
+  // Вертикальний екран: розширюємо кут огляду, щоб по боках було видно не менше.
+  fitFov(f) {
+    const a = this.camera.aspect;
+    return a >= 1 ? f : Math.min(110, f * (1 + (1 - a) * 0.55));
+  }
+
   // Один кадр під екраном завантаження: шейдери (і для згорілої техніки) компілюються
   // заздалегідь, а не посеред бою.
   prewarm() {
@@ -510,6 +516,7 @@ export class Game {
       cam.lookAt(d.pos.x + f.x * 8, d.pos.y - down, d.pos.z + f.z * 8);
       fov = 66;
     }
+    fov = this.fitFov(fov);
     if (Math.abs(cam.fov - fov) > 0.01) {
       cam.fov = fov;
       cam.updateProjectionMatrix();
@@ -613,7 +620,8 @@ export class Game {
     const cam = this.camera;
     cam.position.set(cx + Math.cos(this.orbit) * 420, cy + 120 + Math.sin(this.orbit * 0.7) * 20, cz + Math.sin(this.orbit) * 420);
     cam.lookAt(cx, cy + 10, cz);
-    if (Math.abs(cam.fov - 60) > 0.01) { cam.fov = 60; cam.updateProjectionMatrix(); this.fx.setView(this.renderer, cam); }
+    const mf = this.fitFov(60);
+    if (Math.abs(cam.fov - mf) > 0.01) { cam.fov = mf; cam.updateProjectionMatrix(); this.fx.setView(this.renderer, cam); }
     for (const e of this.enemies) e.update(dt);
     for (const b of this.bombs) b.update(dt);
     this.bombs = this.bombs.filter((b) => b.alive);

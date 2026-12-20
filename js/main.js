@@ -14,8 +14,8 @@ window.__booted = true;
 const $ = (id) => document.getElementById(id);
 
 const QUALITY = {
-  low: { label: 'Низька', pr: 0.75, shadows: 0, shadowRange: 0, bloom: false, msaa: 0, terrainSeg: 160, terrainTex: 1024, trees: 0.45, particles: 0.5, aniso: 2 },
-  medium: { label: 'Середня', pr: 1, shadows: 1024, shadowRange: 85, bloom: true, msaa: 0, terrainSeg: 192, terrainTex: 2048, trees: 0.7, particles: 0.75, aniso: 4 },
+  low: { label: 'Низька', pr: 1, shadows: 0, shadowRange: 0, bloom: false, msaa: 0, terrainSeg: 160, terrainTex: 1024, trees: 0.45, particles: 0.5, aniso: 2 },
+  medium: { label: 'Середня', pr: 1.5, shadows: 1024, shadowRange: 85, bloom: true, msaa: 0, terrainSeg: 192, terrainTex: 2048, trees: 0.7, particles: 0.75, aniso: 4 },
   high: { label: 'Висока', pr: 1.5, shadows: 2048, shadowRange: 120, bloom: true, msaa: 4, terrainSeg: 256, terrainTex: 2048, trees: 1, particles: 1, aniso: 8 },
   ultra: { label: 'Ультра', pr: 2, shadows: 4096, shadowRange: 150, bloom: true, msaa: 4, terrainSeg: 320, terrainTex: 4096, trees: 1.25, particles: 1.2, aniso: 16 },
 };
@@ -23,7 +23,8 @@ const QUALITY = {
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 if (isTouch) document.body.classList.add('touch');
 
-const app = { isTouch, q: null };
+const app = { isTouch, q: null, dpr: 1 };
+const maxDpr = () => Math.min(window.devicePixelRatio || 1, app.q.pr);
 window.__app = app;
 let state = 'boot';
 let current = null;
@@ -54,8 +55,14 @@ function initRenderer() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = app.q.shadows > 0;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, app.q.pr));
+  app.dpr = maxDpr();
+  renderer.setPixelRatio(app.dpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    state = 'boot';
+    setLoading(true, 'Графіку скинуто системою. Онови сторінку, щоб продовжити.', 0);
+  });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.12, 9000);
   camera.rotation.order = 'YXZ';
@@ -70,7 +77,8 @@ function initRenderer() {
 function resize() {
   const { renderer, camera, post, fx } = app;
   if (!renderer) return;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, app.q.pr));
+  app.dpr = Math.min(app.dpr, maxDpr());
+  renderer.setPixelRatio(app.dpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -91,16 +99,50 @@ function setQuality(name) {
   Save.data.settings.quality = name;
   Save.store();
   app.q = QUALITY[name];
-  app.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, app.q.pr));
+  app.dpr = maxDpr();
+  app.renderer.setPixelRatio(app.dpr);
   app.post.build(app.q);
   resize();
 }
 
 // ---------- Цикл ----------
+// Адаптивна роздільність: якщо телефон не тягне, знижуємо її крок за кроком.
+// Якщо зниження не дало приросту (наприклад, режим енергозбереження обмежує кадри), повертаємо назад.
+const perf = { t: 0, n: 0, sum: 0, skip: 3, check: false, prevAvg: 0, prevDpr: 0, locked: false };
+function resetPerf() {
+  Object.assign(perf, { t: 0, n: 0, sum: 0, skip: 3, check: false, locked: false });
+  if (app.dpr !== maxDpr()) { app.dpr = maxDpr(); resize(); }
+}
+function adaptResolution(raw) {
+  if (perf.locked) return;
+  if (perf.skip > 0) { perf.skip -= raw; return; }
+  perf.sum += Math.min(raw, 0.1);
+  perf.n++;
+  perf.t += raw;
+  if (perf.t < 2) return;
+  const avg = perf.sum / perf.n;
+  perf.t = perf.sum = perf.n = 0;
+  if (perf.check) {
+    perf.check = false;
+    if (avg > perf.prevAvg * 0.9) { app.dpr = perf.prevDpr; perf.locked = true; resize(); return; }
+  }
+  const min = Math.min(maxDpr(), 0.75);
+  if (avg > 1 / 40 && app.dpr > min) {
+    perf.prevAvg = avg;
+    perf.prevDpr = app.dpr;
+    app.dpr = Math.max(min, app.dpr - 0.25);
+    perf.check = true;
+    perf.skip = 0.5;
+    resize();
+  }
+}
+
 function loop(now) {
   requestAnimationFrame(loop);
-  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+  const raw = Math.max(0, (now - last) / 1000);
+  const dt = Math.min(0.05, raw);
   last = now;
+  if (state === 'playing') adaptResolution(raw);
   if (state === 'boot' || state === 'loading') return;
   const { game, input } = app;
   if (state === 'playing') {
@@ -112,7 +154,6 @@ function loop(now) {
     }
   } else if (state !== 'paused') game.updateMenu(dt);
   if (game.world) app.post.render(state === 'paused' ? 0 : dt);
-  $('rotate').hidden = !(isTouch && state === 'playing' && window.innerHeight > window.innerWidth * 1.1);
 }
 
 // ---------- Гра ----------
@@ -132,6 +173,7 @@ async function startMission(def, droneId) {
   app.game.updateCamera(0);
   app.game.prewarm();
   current = { def, droneId };
+  resetPerf();
   setLoading(false);
   app.hud.show(true);
   $('touch').hidden = !isTouch;
@@ -418,6 +460,9 @@ function bindUI() {
     back?.click();
   });
   document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+  // iOS: без масштабування жестами й подвійним дотиком; звук відновлюється дотиком після фону.
+  for (const ev of ['gesturestart', 'gesturechange', 'dblclick']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+  document.addEventListener('pointerdown', () => { if (state === 'playing') audio.resume(); }, { passive: true });
 }
 
 // ---------- Старт ----------
