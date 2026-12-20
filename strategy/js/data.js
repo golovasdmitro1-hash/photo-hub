@@ -45,7 +45,7 @@ export const BLD = {
     desc: 'Сам запускає дрони-перехоплювачі по ворожих дронах у радіусі 58. Ракети не ловить.',
   },
   mfg: {
-    name: 'Мобільна група', cost: 130, hp: 30, build: 3, range: 26, det: 28, cd: 0.45, pw: 0, mobile: true, speed: 10, tech: 'mobile',
+    name: 'Мобільна група', cost: 130, hp: 30, build: 3, range: 26, det: 28, cd: 0.45, pw: 0, mobile: true, speed: 12, tech: 'mobile',
     desc: 'Пікап із кулеметом і прожектором. Можна перевозити: виберіть і натисніть «Перемістити».',
   },
   fake: {
@@ -69,30 +69,30 @@ export const RANKS = [
 // Повітряні засоби.
 export const AIR = {
   scout: {
-    name: 'Розвідник «Сокіл»', short: 'Сокіл', cost: 40, speed: 15, from: 'base', dmg: 0, city: 0, r: 0, loiter: 24, det: 36, drone: true,
+    name: 'Розвідник «Сокіл»', short: 'Сокіл', cost: 40, speed: 18, from: 'base', dmg: 0, city: 0, r: 0, loiter: 24, det: 36, drone: true,
     desc: 'Летить до точки й кружляє над нею, відкриваючи ворожі об’єкти.',
   },
   kam: {
-    name: 'Дрон «Оса»', short: 'Оса', cost: 60, speed: 11, from: 'base', dmg: 32, city: 7, r: 4, drone: true, bounty: 6,
+    name: 'Дрон «Оса»', short: 'Оса', cost: 60, speed: 13, from: 'base', dmg: 32, city: 7, r: 4, drone: true, bounty: 6,
     desc: 'Повільний дрон-камікадзе. Дешевий — запускайте роєм, щоб перевантажити ППО.',
   },
   decoy: {
-    name: 'Приманка «Тінь»', short: 'Тінь', cost: 20, speed: 12, from: 'base', dmg: 0, city: 0, r: 0, drone: true, tech: 'decoys', bounty: 1,
+    name: 'Приманка «Тінь»', short: 'Тінь', cost: 20, speed: 14, from: 'base', dmg: 0, city: 0, r: 0, drone: true, tech: 'decoys', bounty: 1,
     desc: 'Пінопластовий дрон без вибухівки. Для ворожого ППО виглядає як «Оса» — змушує марнувати ракети.',
   },
   fpv: {
-    name: 'FPV «Джміль»', short: 'Джміль', cost: 25, speed: 28, from: 'base', dmg: 40, city: 1, r: 2, range: 96, drone: true,
+    name: 'FPV «Джміль»', short: 'Джміль', cost: 25, speed: 28, from: 'base', dmg: 40, city: 1, r: 2, range: 110, drone: true,
     desc: 'Швидкий і точний. Полює на колони, мобільні групи й техніку поруч із базою (до 96).',
   },
   cruise: {
-    name: 'Ракета «Стріла»', short: 'Стріла', cost: 180, speed: 38, from: 'silo', dmg: 65, city: 14, r: 5, low: true, bounty: 14,
+    name: 'Ракета «Стріла»', short: 'Стріла', cost: 180, speed: 44, from: 'silo', dmg: 65, city: 14, r: 5, low: true, bounty: 14,
     desc: 'Крилата ракета. Летить низько — без радара її помічають запізно.',
   },
   ball: {
-    name: 'Ракета «Грім»', short: 'Грім', cost: 320, speed: 90, from: 'silo', dmg: 95, city: 22, r: 7, bounty: 25,
+    name: 'Ракета «Грім»', short: 'Грім', cost: 320, speed: 100, from: 'silo', dmg: 95, city: 22, r: 7, bounty: 25,
     desc: 'Балістична ракета. Збити її може лише ЗРК, і то не завжди.',
   },
-  intr: { name: 'Перехоплювач', short: 'Стриж', cost: 0, speed: 36, from: 'intc', dmg: 0, city: 0, r: 0, drone: true, internal: true },
+  intr: { name: 'Перехоплювач', short: 'Стриж', cost: 0, speed: 42, from: 'intc', dmg: 0, city: 0, r: 0, drone: true, internal: true },
 };
 export const STRIKE_LIST = ['scout', 'kam', 'decoy', 'fpv', 'cruise', 'ball'];
 
@@ -103,9 +103,9 @@ export const HIT_SAM = { scout: 0.85, kam: 0.82, decoy: 0.84, fpv: 0.5, cruise: 
 export const HIT_INT = { scout: 0.8, kam: 0.78, decoy: 0.8, fpv: 0.45 };
 export const JAM = { scout: 0.45, kam: 0.5, decoy: 0.5, fpv: 0.75, intr: 0.3 };
 
-export const CONVOY = { name: 'Штурмова колона', cost: 150, speed: 5.5, trucks: 3 };
+export const CONVOY = { name: 'Штурмова колона', cost: 150, speed: 6.5, trucks: 3 };
 export const CITY_INCOME = [0, 2, 3.5, 6];
-export const CITY_R = [0, 9, 11, 14];
+export const CITY_R = [0, 12, 15, 19];
 export const CITY_POWER = [0, 1, 3, 6];
 
 // Технології. req — що треба дослідити спершу.

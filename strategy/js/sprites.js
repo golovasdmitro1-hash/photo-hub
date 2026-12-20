@@ -343,7 +343,40 @@ function artOf(name) {
   if (name.startsWith('sam_l')) return samLauncher(+name.slice(5) || 0);
   return ART[name];
 }
-export function spr(name, side = 0) {
+
+// Збільшення піксель-арту Scale2x: краї стають плавнішими, а спрайт — детальнішим при наближенні.
+function scale2x(src) {
+  const w = src.width, h = src.height;
+  const tmp = document.createElement('canvas');
+  tmp.width = w; tmp.height = h;
+  const tx = tmp.getContext('2d', { willReadFrequently: true });
+  tx.drawImage(src, 0, 0);
+  const s = tx.getImageData(0, 0, w, h);
+  const a = new Uint32Array(s.data.buffer);
+  const c = document.createElement('canvas');
+  c.width = w * 2; c.height = h * 2;
+  const x = c.getContext('2d');
+  const o = x.createImageData(w * 2, h * 2);
+  const b = new Uint32Array(o.data.buffer);
+  const at = (i, j) => (i < 0 || j < 0 || i >= w || j >= h ? 0 : a[j * w + i]);
+  const W2 = w * 2;
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const P = a[j * w + i], A = at(i, j - 1), B = at(i + 1, j), C = at(i - 1, j), D = at(i, j + 1);
+      const q = j * 2 * W2 + i * 2;
+      b[q] = C === A && C !== D && A !== B ? A : P;
+      b[q + 1] = A === B && A !== C && B !== D ? B : P;
+      b[q + W2] = D === C && D !== B && C !== A ? C : P;
+      b[q + W2 + 1] = B === D && B !== A && D !== C ? D : P;
+    }
+  }
+  x.putImageData(o, 0, 0);
+  return c;
+}
+// Рівень деталізації спрайтів (1, 2 або 4); рендер ставить його залежно від наближення.
+let HI = 1;
+export function setHi(k) { HI = k; }
+function base(name, side) {
   const k = name + side;
   if (!cache[k]) {
     let c = render(artOf(name), side);
@@ -352,12 +385,24 @@ export function spr(name, side = 0) {
   }
   return cache[k];
 }
-export function sprRot(name, side, ang) {
-  const k = name + side + 'r';
+export function spr(name, side = 0) {
+  if (HI === 1) return base(name, side);
+  const k = name + side + 'x' + HI;
   if (!cache[k]) {
-    const base = spr(name, side);
-    cache[k] = Array.from({ length: DIRS }, (_, i) => rotated(base, (i / DIRS) * Math.PI * 2));
-    cache[k + 's'] = cache[k].map((c) => silhouette(c, 'rgba(10,16,8,0.42)'));
+    let c = base(name, side);
+    for (let n = 1; n < HI; n *= 2) c = scale2x(c);
+    c.k = HI;
+    cache[k] = c;
+  }
+  return cache[k];
+}
+const tagK = (c) => { c.k = HI; return c; };
+export function sprRot(name, side, ang) {
+  const k = name + side + 'r' + HI;
+  if (!cache[k]) {
+    const b = spr(name, side);
+    cache[k] = Array.from({ length: DIRS }, (_, i) => tagK(rotated(b, (i / DIRS) * Math.PI * 2)));
+    cache[k + 's'] = cache[k].map((c) => tagK(silhouette(c, 'rgba(10,16,8,0.42)')));
   }
   const i = ((Math.round((ang / (Math.PI * 2)) * DIRS) % DIRS) + DIRS) % DIRS;
   return cache[k][i];
@@ -365,16 +410,16 @@ export function sprRot(name, side, ang) {
 export function shadowRot(name, side, ang) {
   sprRot(name, side, ang);
   const i = ((Math.round((ang / (Math.PI * 2)) * DIRS) % DIRS) + DIRS) % DIRS;
-  return cache[name + side + 'rs'][i];
+  return cache[name + side + 'r' + HI + 's'][i];
 }
 export function whiteOf(name, side) {
-  const k = name + side + 'w';
-  if (!cache[k]) cache[k] = silhouette(spr(name, side), '#ffffff');
+  const k = name + side + 'w' + HI;
+  if (!cache[k]) cache[k] = tagK(silhouette(spr(name, side), '#ffffff'));
   return cache[k];
 }
 export function shadowOf(name, side) {
-  const k = name + side + 'sh';
-  if (!cache[k]) cache[k] = silhouette(spr(name, side), 'rgba(8,14,6,0.38)');
+  const k = name + side + 'sh' + HI;
+  if (!cache[k]) cache[k] = tagK(silhouette(spr(name, side), 'rgba(8,14,6,0.38)'));
   return cache[k];
 }
 
@@ -591,7 +636,11 @@ export function icon(name, side = 0, scale = 4, rot = 0) {
   if (rot) {
     src = rotated(src, rot);
     // Обрізаємо порожні поля після повороту, щоб іконка не була дрібною.
-    const d = src.getContext('2d').getImageData(0, 0, src.width, src.height).data;
+    const tc = document.createElement('canvas');
+    tc.width = src.width; tc.height = src.height;
+    const tcx = tc.getContext('2d', { willReadFrequently: true });
+    tcx.drawImage(src, 0, 0);
+    const d = tcx.getImageData(0, 0, src.width, src.height).data;
     let x0 = src.width, y0 = src.height, x1 = -1, y1 = -1;
     for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++) if (d[(y * src.width + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     if (x1 >= 0) { sx = Math.max(0, x0 - 1); sy = Math.max(0, y0 - 1); sw = Math.min(src.width, x1 + 2) - sx; sh = Math.min(src.height, y1 + 2) - sy; } else { sw = src.width; sh = src.height; }

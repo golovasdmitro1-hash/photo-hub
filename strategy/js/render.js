@@ -1,7 +1,8 @@
 // Рендер: піксельна карта, об'єкти, частинки, погода, нічне освітлення з прожекторами, підписи.
 import { BLD, AIR, SIDES, WX } from './data.js';
 import { clamp, hash2, mix, hex, rng } from './util.js';
-import { spr, sprRot, shadowRot, shadowOf, ring, disc, light, beam, whiteOf, fireball, cloud, fogTile } from './sprites.js';
+import { spr, sprRot, shadowRot, shadowOf, ring, disc, light, beam, whiteOf, fireball, cloud, fogTile, setHi } from './sprites.js';
+import { Detail, CS as DCS } from './detail.js';
 import { K, EMISSIVE } from './fx.js';
 
 const NIGHT = [86, 98, 152], DUSK = [255, 180, 136], WHITE = [255, 255, 255];
@@ -28,6 +29,9 @@ export class Renderer {
   setWorld(map, sim, fx) {
     this.map = map; this.sim = sim; this.fx = fx;
     this.lc.width = map.W; this.lc.height = map.H;
+    if (!map.detail) map.detail = new Detail(map);
+    this.detail = map.detail;
+    map.onDirty = (a, b, c, d) => this.detail.dirty(a, b, c, d);
     this.miniBase = null;
     this.miniVer = -1;
     this.lastSimT = sim.time;
@@ -67,7 +71,7 @@ export class Renderer {
     const h = this.ch - this.inset.top - this.inset.bottom;
     return Math.max(0.5, Math.min(this.cw / this.map.W, h / this.map.H) * 0.95);
   }
-  maxZoom() { return 9; }
+  maxZoom() { return 16; }
   setZoom(z, fx, fy) {
     const before = fx !== undefined ? this.toWorld(fx, fy) : null;
     this.cam.z = clamp(z, this.minZoom(), this.maxZoom());
@@ -109,11 +113,12 @@ export class Renderer {
 
   // Спрайт із центром у світовій точці.
   sp(c, x, y, alpha) {
-    const S = this.S;
-    const X = Math.round(this.ox + (x - c.width / 2) * S), Y = Math.round(this.oy + (y - c.height / 2) * S);
-    if (X > this.cv.width || Y > this.cv.height || X + c.width * S < 0 || Y + c.height * S < 0) return;
+    const S = this.S, k = c.k || 1;
+    const w = c.width / k, h = c.height / k;
+    const X = Math.round(this.ox + (x - w / 2) * S), Y = Math.round(this.oy + (y - h / 2) * S);
+    if (X > this.cv.width || Y > this.cv.height || X + w * S < 0 || Y + h * S < 0) return;
     if (alpha !== undefined) this.ctx.globalAlpha = alpha;
-    this.ctx.drawImage(c, X, Y, c.width * S, c.height * S);
+    this.ctx.drawImage(c, X, Y, Math.round(w * S), Math.round(h * S));
     if (alpha !== undefined) this.ctx.globalAlpha = 1;
   }
   px(x, y, color, w = 1, h = 1) {
@@ -134,6 +139,21 @@ export class Renderer {
       lx = x; ly = y;
       this.ctx.fillRect(this.ox + x * S, this.oy + y * S, S * w, S * w);
     }
+  }
+  // Ствол: при наближенні — тонкий і плавний, інакше — квадратики світу.
+  barrel(x, y, ang, len, col, tip) {
+    const c = Math.cos(ang), s = Math.sin(ang);
+    if (this.hi === 1) {
+      for (let k = 1; k <= len; k++) this.px(Math.round(x + c * k) - 0.5, Math.round(y + s * k) - 0.5, k === len ? tip : col);
+      return;
+    }
+    const q = this.u, th = 0.5;
+    for (let k = 0.6; k <= len + 0.01; k += q) this.px(Math.round((x + c * k) / q) * q - th / 2, Math.round((y + s * k) / q) * q - th / 2, k > len - 0.8 ? tip : col, th, th);
+  }
+  dot(x, y, col, sz) {
+    if (this.hi === 1) { this.px(Math.round(x) - 0.5, Math.round(y) - 0.5, col); return; }
+    const q = Math.max(this.u, sz * 0.5);
+    this.px(x - q / 2, y - q / 2, col, q, q);
   }
   inView(x, y, m = 20) { return x > this.vx0 - m && x < this.vx1 + m && y > this.vy0 - m && y < this.vy1 + m; }
   vis(b) { return b.side === 0 || b.seen[0] || this.sim.opts.reveal; }
@@ -169,6 +189,11 @@ export class Renderer {
     this.lastSimT = sim.time;
     this.updWeather(rdt);
     const S = this.S;
+    // Деталізація: при наближенні — дрібніші пікселі землі й згладжені спрайти.
+    this.det = S >= 8;
+    this.hi = S >= 14 ? 4 : S >= 6 ? 2 : 1;
+    this.u = 1 / this.hi;
+    setHi(this.hi);
     [this.ox, this.oy] = this.origin();
     const W = this.cv.width, H = this.cv.height;
     [this.vx0, this.vy0] = [(-this.ox) / S, (-this.oy) / S];
@@ -179,6 +204,7 @@ export class Renderer {
     ctx.fillStyle = map.spec.sea === 'none' ? '#1a2416' : '#14304f';
     ctx.fillRect(0, 0, W, H);
     ctx.drawImage(map.canvas, this.ox, this.oy, map.W * S, map.H * S);
+    if (this.det) this.drawDetail();
     this.drawWater(t);
     ctx.drawImage(sim.ter.canvas, this.ox, this.oy, map.W * S, map.H * S);
 
@@ -217,12 +243,46 @@ export class Renderer {
     this.drawOverlays(view, t);
     this.drawLabels(view, t);
     this.drawThreats(view, t);
+    setHi(1);
+    if (this.det) this.detail.work(this.detMiss > 6 ? 12 : 7);
+  }
+
+  // Детальні шматки землі; ще не готові заповнюються поступово (під ними — звичайна карта).
+  drawDetail() {
+    const { ctx, detail } = this;
+    const S = this.S;
+    const a = Math.max(0, Math.floor(this.vx0 / DCS)), b = Math.min(detail.cw - 1, Math.floor(this.vx1 / DCS));
+    const c = Math.max(0, Math.floor(this.vy0 / DCS)), d = Math.min(detail.ch - 1, Math.floor(this.vy1 / DCS));
+    const mx = this.cam.x / DCS - 0.5, my = this.cam.y / DCS - 0.5;
+    const list = [];
+    for (let cy = c; cy <= d; cy++) for (let cx = a; cx <= b; cx++) list.push([cx, cy, (cx - mx) ** 2 + (cy - my) ** 2]);
+    list.sort((p, q) => p[2] - q[2]);
+    detail.want.length = 0;
+    let miss = 0;
+    const sz = DCS * S;
+    for (const [cx, cy] of list) {
+      const e = detail.get(cx, cy);
+      if (e) ctx.drawImage(e.cv, Math.round(this.ox + cx * sz), Math.round(this.oy + cy * sz), sz, sz);
+      else miss++;
+    }
+    this.detMiss = miss;
   }
 
   drawWater(t) {
     const { map } = this;
     const S = this.S;
     const ctx = this.ctx;
+    if (this.det) {
+      // Дрібні відблиски на воді.
+      const q = S / 4;
+      ctx.fillStyle = 'rgba(225,242,255,0.8)';
+      for (const [x, y, p] of map.sparkles) {
+        if (!this.inView(x, y, 2)) continue;
+        const v = Math.sin(t * 1.7 + p * 3.1);
+        if (v > 0.8) ctx.fillRect(Math.round(this.ox + (x + 0.25) * S), Math.round(this.oy + (y + 0.5) * S), Math.ceil(q * (v > 0.93 ? 3 : 2)), Math.ceil(q));
+      }
+      return;
+    }
     ctx.fillStyle = 'rgba(220,240,255,0.85)';
     for (const [x, y, p] of map.sparkles) {
       if (!this.inView(x, y, 2)) continue;
@@ -283,10 +343,25 @@ export class Renderer {
       c.hx = ((b[0] - a[0]) / seg) * c.dir; c.hy = ((b[1] - a[1]) / seg) * c.dir;
       const own = sim.ownerAt(x, y);
       c.hide = own === 1 && !sim.opts.reveal && !sim.sees(0, x, y, false);
+      if (!c.hide) for (const ct of sim.cities) if ((ct.x - x) ** 2 + (ct.y - y) ** 2 < (ct.r - 1) ** 2) { c.hide = true; break; }
       if (c.hide || !this.inView(x, y, 2)) continue;
+      const horiz = Math.abs(c.hx) > Math.abs(c.hy);
+      if (this.det) {
+        // Машинка з дахом і склом, по своїй смузі.
+        const lane = (r.main ? 0.5 : 0.3) * c.dir;
+        const lx = x - c.hy * lane, ly = y + c.hx * lane;
+        const L = 1.25, Wd = 0.6;
+        const w = horiz ? L : Wd, h = horiz ? Wd : L;
+        const X = Math.round((lx - w / 2) * 4) / 4, Y = Math.round((ly - h / 2) * 4) / 4;
+        this.px(X + 0.25, Y + 0.25, 'rgba(0,0,0,0.3)', w, h);
+        this.px(X, Y, c.col, w, h);
+        const fx = c.hx > 0.3 ? 1 : c.hx < -0.3 ? -1 : 0, fy = c.hy > 0.3 ? 1 : c.hy < -0.3 ? -1 : 0;
+        this.px(X + (horiz ? (fx > 0 ? w - 0.5 : 0.25) : 0.1), Y + (horiz ? 0.1 : fy > 0 ? h - 0.5 : 0.25), 'rgba(40,60,80,0.85)', horiz ? 0.25 : 0.4, horiz ? 0.4 : 0.25);
+        if (night > 0.5) this.px(lx + c.hx * 0.7 - 0.12, ly + c.hy * 0.7 - 0.12, '#fff0b0', 0.25, 0.25);
+        continue;
+      }
       const lane = c.dir > 0 ? 0.5 : -0.5;
       const lx = x - c.hy * lane, ly = y + c.hx * lane;
-      const horiz = Math.abs(c.hx) > Math.abs(c.hy);
       this.px(Math.floor(lx), Math.floor(ly), c.col, horiz ? 2 : 1, horiz ? 1 : 2);
       if (night > 0.5) this.px(Math.floor(lx + c.hx * 1.5), Math.floor(ly + c.hy * 1.5), '#fff0b0', 0.5, 0.5);
     }
@@ -340,23 +415,23 @@ export class Renderer {
         this.sp(sprRot('mfg', b.side, b.hd), b.x, b.y);
         const c = Math.cos(b.aim), s = Math.sin(b.aim);
         const gx = b.x - Math.cos(b.hd) * 1.2, gy = b.y - Math.sin(b.hd) * 1.2;
-        for (let k = 1; k <= 2; k++) this.px(Math.round(gx + c * k) - 0.5, Math.round(gy + s * k) - 0.5, '#202326');
-        if (sim.time - b.fireT < 0.06) this.px(Math.round(gx + c * 3) - 0.5, Math.round(gy + s * 3) - 0.5, '#fff0a0');
+        this.barrel(gx, gy, b.aim, 2, '#202326', '#202326');
+        if (sim.time - b.fireT < 0.06) this.dot(gx + c * 3, gy + s * 3, '#fff0a0', 1);
         if (b.dest && fxChance(this.fx, 0.3)) this.fx.add(K.DUST, b.x - Math.cos(b.hd) * 3, b.y - Math.sin(b.hd) * 3, 0, 0, 0, 0, 0.8, 1);
       } else {
         this.sp(shadowOf(ty, b.side), b.x + 1, b.y + 1);
         this.sp(hurt ? whiteOf(ty, b.side) : spr(ty, b.side), b.x, b.y, b.type === 'fake' && b.side === 0 ? 0.85 : undefined);
         this.drawBldParts(b, ty, t);
       }
-      if (b.lvl > 1) { this.px(b.x + 3, b.y - 6, '#ffd040'); this.px(b.x + 4, b.y - 6, '#ffd040'); }
+      if (b.lvl > 1) { const q = this.hi > 1 ? 0.5 : 1; this.px(b.x + 3, b.y - 6, '#ffd040', q * 2, q); }
       const rk = b.rank || 0;
       for (let i = 0; i < rk; i++) this.sp(spr('chev', 0), b.x - 4, b.y - 6 + i * 2);
       const sel = view.sel && view.sel.obj === b;
       if (b.hp < b.maxHp || sel) {
-        const w = 9;
-        this.px(b.x - 4.5, b.y - 7.5, 'rgba(0,0,0,0.7)', w, 1);
+        const w = 9, th = this.hi > 1 ? 0.5 : 1;
+        this.px(b.x - 4.5, b.y - 7.5, 'rgba(0,0,0,0.7)', w, th);
         const f = b.hp / b.maxHp;
-        this.px(b.x - 4.5, b.y - 7.5, f > 0.6 ? '#5fe06a' : f > 0.3 ? '#f2c53a' : '#ff5050', Math.max(0.5, w * f), 1);
+        this.px(b.x - 4.5, b.y - 7.5, f > 0.6 ? '#5fe06a' : f > 0.3 ? '#f2c53a' : '#ff5050', Math.max(0.5, w * f), th);
       }
       if (b.hp < b.maxHp * 0.5 && fxChance(this.fx, 0.25)) this.fx.add(K.DSMOKE, b.x + (this.fx.rnd() - 0.5) * 4, b.y, 2, 0, 0, 3, 2.5, 1);
       if (b.hp < b.maxHp * 0.3 && fxChance(this.fx, 0.2)) this.fx.add(K.FIRE, b.x + (this.fx.rnd() - 0.5) * 5, b.y + (this.fx.rnd() - 0.5) * 4, 0.5, 0, 0, 2.5, 0.5, 1);
@@ -370,8 +445,8 @@ export class Renderer {
     if (ty === 'aa') {
       const c = Math.cos(b.aim), s = Math.sin(b.aim);
       const rec = sim.time - b.fireT < 0.08 ? 0.6 : 0;
-      for (let k = 1; k <= 3; k++) this.px(Math.round(b.x + c * (k - rec)) - 0.5, Math.round(b.y + s * (k - rec)) - 0.5, k === 3 ? '#17191c' : '#3b4148');
-      if (rec) this.px(Math.round(b.x + c * 4) - 0.5, Math.round(b.y + s * 4) - 0.5, '#ffe080');
+      this.barrel(b.x - c * rec, b.y - s * rec, b.aim, 3, '#3b4148', '#17191c');
+      if (rec) this.dot(b.x + c * 4, b.y + s * 4, '#ffe080', 1);
     } else if (ty === 'sam') {
       const n = b.type === 'fake' ? 4 : b.ammo;
       this.sp(sprRot('sam_l' + Math.min(6, n), b.side, b.aim), b.x, b.y - 1);
@@ -593,7 +668,7 @@ export class Renderer {
       if (emissiveOnly && !EMISSIVE.has(k)) continue;
       const x = fx.x[i], y = fx.y[i] - fx.z[i] * 0.6;
       if (!this.inView(x, y, 4)) continue;
-      const s = fx.size(i);
+      const s = fx.size(i) * (this.hi === 4 ? 0.6 : this.hi === 2 ? 0.8 : 1);
       ctx.fillStyle = fx.color(i);
       if (k === K.BULLET || k === K.MBULLET) {
         const vx = fx.vx[i], vy = fx.vy[i], L = Math.hypot(vx, vy) || 1;
@@ -668,7 +743,9 @@ export class Renderer {
     for (const b of fx.balls) L(b.x, b.y, b.r * 3, '#ffa040', d * (1 - b.t / b.dur));
     lx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'multiply';
+    if (this.det) ctx.imageSmoothingEnabled = true;
     ctx.drawImage(lc, this.ox, this.oy, map.W * S, map.H * S);
+    ctx.imageSmoothingEnabled = false;
     ctx.globalCompositeOperation = 'lighter';
     // Видимі промені в повітрі.
     for (const [b, a, len] of beams) {
@@ -684,7 +761,8 @@ export class Renderer {
         if (h > pw * 0.9 + 0.08) return;
         const fl = hash2(k, Math.floor(t * 0.5 + h * 10), 3) < 0.04 ? 0.3 : 1;
         ctx.globalAlpha = night * 0.85 * fl;
-        this.px(x, y, h < 0.3 ? '#ffe9a8' : h < 0.6 ? '#ffd37a' : '#ffbb66');
+        if (this.det) this.px(x + 0.25 + (h > 0.5 ? 0.25 : 0), y + 0.5, h < 0.3 ? '#ffe9a8' : h < 0.6 ? '#ffd37a' : '#ffbb66', 0.5, 0.25);
+        else this.px(x, y, h < 0.3 ? '#ffe9a8' : h < 0.6 ? '#ffd37a' : '#ffbb66');
       });
     }
     ctx.globalAlpha = Math.min(1, d * 1.1);

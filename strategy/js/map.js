@@ -2,7 +2,7 @@
 import { rng, makeNoise, clamp, smooth, dist, hash2, bayer, hex, Heap, segInter } from './util.js';
 import { NAMES, CITY_R, SIDES } from './data.js';
 
-export const MW = 288, MH = 480;
+export const MW = 384, MH = 640;
 export const T = { SEA: 0, SAND: 1, GRASS: 2, FIELD: 3, FOREST: 4, HILL: 5, MOUNT: 6, RIVER: 7, ROAD: 8, BRIDGE: 9, URBAN: 10, HOUSE: 11, TREES: 12, PAVE: 13 };
 
 const P = {
@@ -23,7 +23,12 @@ const P = {
   urban: hex('#7f9a58'), urban2: hex('#8fa064'), yard: hex('#a39f84'), pave: hex('#bab3a0'),
   roofs: ['#b4553c', '#9b4532', '#c67a50', '#a8644a', '#8c8c92', '#6b7884', '#ad885b', '#c4a06a', '#7c5a45'].map(hex),
   roofsBig: ['#8b8f96', '#a4a7aa', '#6d7884', '#9a8f86'].map(hex),
+  street: hex('#77756f'), avenue: hex('#6a6965'), park: hex('#5f8f45'),
+  metal: hex('#8e959c'), tank: hex('#c6c9c4'), barn: hex('#9c3f30'),
 };
+export const PAL = P;
+// Міські клітинки: 1 — вулиця, 2 — проспект, 3 — парк, 4 — бруківка.
+export const U = { STREET: 1, AVE: 2, PARK: 3, PAVE: 4 };
 
 export function genMap(spec) {
   const W = MW, H = MH, N = W * H;
@@ -35,6 +40,7 @@ export function genMap(spec) {
   const riverD = new Float32Array(N).fill(99);
   const fieldId = new Uint16Array(N);
   const asphalt = new Uint8Array(N);
+  const vor = new Uint8Array(N);
 
   // Рельєф і берегова лінія.
   const mc = { tl: [0, 0], tr: [W, 0], bl: [0, H], br: [W, H] }[spec.mount] || null;
@@ -70,15 +76,19 @@ export function genMap(spec) {
     const y0 = H * (0.48 + R() * 0.04);
     for (let x = -8; x <= W + 8; x += 2) riverPts.push([x, y0 + (nD.fbm(x / 90, 8.1, 3) - 0.5) * H * 0.14 + Math.sin(x / 27 + spec.seed) * 3]);
   }
-  for (let k = 0; k < riverPts.length; k++) {
-    const [px, py] = riverPts[k];
+  // Відстань до ламаної русла (не до окремих точок — інакше береги «намистинками»).
+  for (let k = 0; k < riverPts.length - 1; k++) {
+    const [ax, ay] = riverPts[k], [bx, by] = riverPts[k + 1];
     const w = 1.5 + 1.3 * (k / riverPts.length);
     const rr = Math.ceil(w + 8);
-    for (let yy = Math.floor(py - rr); yy <= py + rr; yy++) {
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1e-6;
+    for (let yy = Math.floor(Math.min(ay, by) - rr); yy <= Math.max(ay, by) + rr; yy++) {
       if (yy < 0 || yy >= H) continue;
-      for (let xx = Math.floor(px - rr); xx <= px + rr; xx++) {
+      for (let xx = Math.floor(Math.min(ax, bx) - rr); xx <= Math.max(ax, bx) + rr; xx++) {
         if (xx < 0 || xx >= W) continue;
-        const d = Math.hypot(xx + 0.5 - px, yy + 0.5 - py) - w;
+        const px = xx + 0.5, py = yy + 0.5;
+        const t = clamp(((px - ax) * dx + (py - ay) * dy) / L2, 0, 1);
+        const d = Math.hypot(ax + dx * t - px, ay + dy * t - py) - w;
         const i = yy * W + xx;
         if (d < riverD[i]) riverD[i] = d;
       }
@@ -123,6 +133,7 @@ export function genMap(spec) {
         }
       }
       const edge = Math.sqrt(d2) - Math.sqrt(d1);
+      vor[i] = 1;
       if (edge < 1.05) {
         type[i] = hash2(Math.min(i1, i2), Math.max(i1, i2), spec.seed) < 0.55 ? T.TREES : T.GRASS;
       } else {
@@ -137,7 +148,7 @@ export function genMap(spec) {
   // Міста.
   const cities = [];
   function okCity(x, y, r) {
-    if (x < 16 || y < 16 || x > W - 16 || y > H - 16) return false;
+    if (x < 22 || y < 22 || x > W - 22 || y > H - 22) return false;
     for (let yy = y - r - 3; yy <= y + r + 3; yy += 2) {
       for (let xx = x - r - 3; xx <= x + r + 3; xx += 2) {
         if ((xx - x) ** 2 + (yy - y) ** 2 > (r + 3) ** 2) continue;
@@ -159,9 +170,9 @@ export function genMap(spec) {
     fixed.forEach((n) => { const k = pool.indexOf(n); if (k >= 0) pool.splice(k, 1); });
     levels.forEach((lvl, k) => {
       const r = CITY_R[lvl];
-      let minD = 54, placed = null, fallback = null;
+      let minD = 70, placed = null, fallback = null;
       for (let tries = 0; tries < 2400 && !placed; tries++) {
-        if (tries % 400 === 399) minD -= 6;
+        if (tries % 400 === 399) minD -= 7;
         const z = k === 0 && capZ[side] ? capZ[side] : zones[side];
         const x = Math.floor(W * (0.08 + R() * 0.84));
         const y = Math.floor(H * (z[0] + R() * (z[1] - z[0])));
@@ -250,7 +261,7 @@ export function genMap(spec) {
     if (find(i) !== find(j)) { uf[find(i)] = find(j); edges.push([i, j]); deg[i]++; deg[j]++; }
   }
   for (const [d, i, j] of pairs) {
-    if (d > 112) break;
+    if (d > 150) break;
     if (edges.some(([a, b]) => (a === i && b === j) || (a === j && b === i))) continue;
     if (deg[i] >= 3 || deg[j] >= 3) continue;
     if (crosses(i, j)) continue;
@@ -264,7 +275,7 @@ export function genMap(spec) {
     const path = astar(a.x >> 1, a.y >> 1, b.x >> 1, b.y >> 1);
     if (!path) continue;
     let pts = path.map((p) => [p[0], p[1]]);
-    for (let it = 0; it < 2; it++) {
+    for (let it = 0; it < 3; it++) {
       const np = [pts[0]];
       for (let k = 0; k < pts.length - 1; k++) {
         const p = pts[k], q = pts[k + 1];
@@ -287,11 +298,11 @@ export function genMap(spec) {
         if (x < 0 || y < 0 || x >= W || y >= H) continue;
         const ii = y * W + x;
         const t = type[ii];
-        if (t === T.SEA) continue;
+        if (t === T.SEA || t === T.URBAN) continue;
         type[ii] = t === T.RIVER || t === T.BRIDGE ? T.BRIDGE : T.ROAD;
         if (main) {
           asphalt[ii] = 1;
-          if (x + 1 < W && type[ii + 1] !== T.SEA) { const t2 = type[ii + 1]; type[ii + 1] = t2 === T.RIVER || t2 === T.BRIDGE ? T.BRIDGE : T.ROAD; asphalt[ii + 1] = 1; }
+          if (x + 1 < W && type[ii + 1] !== T.SEA && type[ii + 1] !== T.URBAN) { const t2 = type[ii + 1]; type[ii + 1] = t2 === T.RIVER || t2 === T.BRIDGE ? T.BRIDGE : T.ROAD; asphalt[ii + 1] = 1; }
         }
         roadCell[(y >> 1) * GW + (x >> 1)] = 1;
       }
@@ -302,9 +313,26 @@ export function genMap(spec) {
     b.adj.push({ c: i, road });
   }
 
-  // Будинки міст.
+  // Міста: сітка вулиць, квартали з багатоповерхівками в центрі, садиби на околицях, парки й промзона.
+  const urb = new Uint8Array(N);
   const houseAt = new Uint8Array(N);
-  function canHouse(x0, y0, w, h, allowed, tight) {
+  const PITCH = 6;
+  const md = (v) => ((v % PITCH) + PITCH) % PITCH;
+  for (const c of cities) {
+    const rr = c.r + 1;
+    for (let y = c.y - rr; y <= c.y + rr; y++) {
+      for (let x = c.x - rr; x <= c.x + rr; x++) {
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const i = y * W + x;
+        if (type[i] !== T.URBAN) continue;
+        const sx = md(x - c.x + 3) === 0, sy = md(y - c.y + 3) === 0;
+        if (!sx && !sy) continue;
+        const ave = (sx && Math.abs(x - c.x) === 3) || (sy && Math.abs(y - c.y) === 3);
+        urb[i] = ave ? U.AVE : U.STREET;
+      }
+    }
+  }
+  function canHouse(x0, y0, w, h, allowed, tight, c) {
     const g = tight ? 0 : 1;
     for (let y = y0 - g; y < y0 + h + g; y++) {
       for (let x = x0 - g; x < x0 + w + g; x++) {
@@ -312,65 +340,78 @@ export function genMap(spec) {
         const i = y * W + x;
         if (houseAt[i]) return false;
         const inside = x >= x0 && x < x0 + w && y >= y0 && y < y0 + h;
-        if (inside && !allowed.includes(type[i])) return false;
+        if (!inside) continue;
+        if (!allowed.includes(type[i]) || urb[i] === U.STREET || urb[i] === U.AVE) return false;
+        if (c && Math.hypot(x + 0.5 - c.x, y + 0.5 - c.y) > c.r + 0.6) return false;
       }
     }
     return true;
   }
-  function addHouse(list, x0, y0, w, h, roof, big) {
+  function addHouse(list, x0, y0, w, h, roof, kind) {
     for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) { houseAt[y * W + x] = 1; type[y * W + x] = T.HOUSE; }
-    const hs = { x: x0, y: y0, w, h, roof, big };
+    const hs = { x: x0, y: y0, w, h, roof, big: kind !== 'house' && kind !== 'barn', kind, seed: Math.floor(R() * 1e6) };
     list.push(hs);
     return hs;
   }
-    for (const c of cities) {
+  const pickRoof = () => P.roofs[Math.floor(R() * P.roofs.length)];
+  const pickBig = () => P.roofsBig[Math.floor(R() * P.roofsBig.length)];
+  const markBlock = (x0, y0, f) => { for (let y = y0; y < y0 + 5; y++) for (let x = x0; x < x0 + 5; x++) { const i = y * W + x; if (x >= 0 && y >= 0 && x < W && y < H && type[i] === T.URBAN && !urb[i]) urb[i] = f; } };
+  for (const c of cities) {
+    const tryH = (x, y, w, h, kind, roof) => (canHouse(x, y, w, h, [T.URBAN], true, c) ? addHouse(c.houses, x, y, w, h, roof || (kind === 'house' ? pickRoof() : kind === 'ind' ? P.metal : kind === 'tank' ? P.tank : pickBig()), kind) : null);
     if (c.cap) {
-      for (let y = c.y - 3; y <= c.y + 3; y++) for (let x = c.x - 3; x <= c.x + 3; x++) if (type[y * W + x] === T.URBAN || type[y * W + x] === T.ROAD) type[y * W + x] = T.PAVE;
+      markBlock(c.x - 2, c.y - 2, U.PAVE);
       c.landmark = { x: c.x - 1, y: c.y - 1 };
       for (let y = c.y - 1; y <= c.y + 1; y++) for (let x = c.x - 1; x <= c.x + 1; x++) { houseAt[y * W + x] = 1; type[y * W + x] = T.HOUSE; }
     }
-    // Центр — великі будинки, далі — щільна забудова садибами.
-    if (c.lvl >= 2) {
-      for (let ly = c.y - c.r; ly <= c.y + c.r; ly += 5) {
-        for (let lx = c.x - c.r; lx <= c.x + c.r; lx += 5) {
-          const dd = Math.hypot(lx + 1.5 - c.x, ly + 1.5 - c.y) / c.r;
-          if (dd > 0.5 || R() < 0.15) continue;
-          const w = R() < 0.5 ? 4 : 3, h = 3;
-          if (!canHouse(lx, ly, w, h, [T.URBAN])) continue;
-          addHouse(c.houses, lx, ly, w, h, P.roofsBig[Math.floor(R() * P.roofsBig.length)], true);
+    const nB = Math.ceil(c.r / PITCH) + 1;
+    let ind = 0;
+    for (let by = -nB; by <= nB; by++) {
+      for (let bx = -nB; bx <= nB; bx++) {
+        const x0 = c.x - 2 + bx * PITCH, y0 = c.y - 2 + by * PITCH;
+        if (bx === 0 && by === 0 && c.cap) continue;
+        const dd = Math.hypot(x0 + 2 - c.x, y0 + 2 - c.y) / c.r;
+        if (dd > 1.08) continue;
+        if (bx === 0 && by === 0) { markBlock(x0, y0, U.PARK); continue; }
+        if (R() < 0.07 && dd > 0.3) { markBlock(x0, y0, U.PARK); continue; }
+        if (c.lvl >= 2 && dd < 0.58) {
+          const p = R();
+          markBlock(x0, y0, U.PAVE);
+          if (p < 0.34) { tryH(x0, y0, 5, 2, 'apt'); tryH(x0, y0 + 3, 5, 2, 'apt'); }
+          else if (p < 0.56) tryH(x0 + 1, y0 + 1, 3, 3, 'tower');
+          else if (p < 0.78) { tryH(x0, y0, 2, 5, 'apt'); tryH(x0 + 3, y0, 2, 5, 'apt'); }
+          else { tryH(x0, y0, 5, 2, 'apt'); tryH(x0, y0 + 3, 2, 2, 'shop'); tryH(x0 + 3, y0 + 3, 2, 2, 'shop'); }
+          continue;
         }
-      }
-    }
-    for (let ly = c.y - c.r; ly <= c.y + c.r; ly += 3) {
-      const off = (((ly - c.y + 99) / 3) | 0) & 1;
-      for (let lx = c.x - c.r + off; lx <= c.x + c.r; lx += 3) {
-        const dd = Math.hypot(lx + 1 - c.x, ly + 1 - c.y) / c.r;
-        if (dd > 1 || R() > 0.95 - dd * dd * 0.55) continue;
-        if (!canHouse(lx, ly, 2, 2, [T.URBAN])) continue;
-        addHouse(c.houses, lx, ly, 2, 2, P.roofs[Math.floor(R() * P.roofs.length)], false);
+        if (c.lvl >= 2 && ind < c.lvl - 1 && dd > 0.6 && dd < 0.95 && R() < 0.22) {
+          if (tryH(x0, y0, 5, 3, 'ind')) { ind++; markBlock(x0, y0, U.PAVE); tryH(x0, y0 + 3, 2, 2, 'tank'); tryH(x0 + 3, y0 + 3, 2, 2, 'tank'); continue; }
+        }
+        const keep = dd < 0.8 ? 0.86 : 0.5;
+        if (c.lvl >= 2 && dd < 0.8 && R() < 0.18) { tryH(x0, y0, 5, 2, 'apt'); if (R() < keep) tryH(x0, y0 + 3, 2, 2, 'house'); if (R() < keep) tryH(x0 + 3, y0 + 3, 2, 2, 'house'); continue; }
+        for (const [ox, oy] of [[0, 0], [3, 0], [0, 3], [3, 3]]) if (R() < keep) tryH(x0 + ox, y0 + oy, 2, 2, R() < 0.08 ? 'shop' : 'house');
       }
     }
     for (const hs of c.houses) {
-      const n = hs.big ? 2 : 1;
+      const n = hs.kind === 'house' ? 1 : hs.kind === 'tower' ? 4 : hs.kind === 'apt' ? 3 : 1;
       for (let k = 0; k < n; k++) c.lights.push([hs.x + Math.floor(R() * hs.w), hs.y + Math.floor(R() * hs.h)]);
     }
   }
 
-  // Села вздовж доріг — декорація.
+  // Села вздовж доріг — садиби, клуні, городи.
   const villages = [];
-  for (let v = 0; v < 18 && roads.length; v++) {
+  for (let v = 0; v < 44 && roads.length && villages.length < 30; v++) {
     const rd = roads[Math.floor(R() * roads.length)];
     const p = rd.pts[Math.floor(R() * rd.pts.length)];
-    const ox = p[0] + (R() - 0.5) * 16, oy = p[1] + (R() - 0.5) * 16;
+    const ox = p[0] + (R() - 0.5) * 18, oy = p[1] + (R() - 0.5) * 18;
     if (cities.some((c) => dist(c.x, c.y, ox, oy) < c.r + 14)) continue;
-    if (villages.some((q) => dist(q.x, q.y, ox, oy) < 22)) continue;
+    if (villages.some((q) => dist(q.x, q.y, ox, oy) < 24)) continue;
     const vil = { x: ox, y: oy, houses: [] };
-    const n = 3 + Math.floor(R() * 5);
+    const n = 4 + Math.floor(R() * 6);
     for (let k = 0; k < n * 4 && vil.houses.length < n; k++) {
-      const x0 = Math.round(ox + (R() - 0.5) * 12), y0 = Math.round(oy + (R() - 0.5) * 12);
-      const w = 2, h = 2;
+      const x0 = Math.round(ox + (R() - 0.5) * 14), y0 = Math.round(oy + (R() - 0.5) * 14);
+      const barn = vil.houses.length > 0 && R() < 0.2;
+      const w = barn ? 3 : 2, h = 2;
       if (!canHouse(x0, y0, w, h, [T.GRASS, T.FIELD, T.HILL])) continue;
-      addHouse(vil.houses, x0, y0, w, h, P.roofs[Math.floor(R() * P.roofs.length)], false);
+      addHouse(vil.houses, x0, y0, w, h, barn ? P.barn : pickRoof(), barn ? 'barn' : 'house');
     }
     if (vil.houses.length >= 2) villages.push(vil);
   }
@@ -443,7 +484,15 @@ export function genMap(spec) {
           shade = false;
           break;
         }
-        case T.URBAN: { const v = nA.n2(x / 2.5, y / 2.5); col = v > 0.66 ? P.yard : v > 0.42 ? P.urban2 : P.urban; if (hash2(x, y, 21) < 0.06) col = P.forest[2]; break; }
+        case T.URBAN: {
+          const u = urb[i];
+          if (u === U.STREET) { col = P.street; shade = false; break; }
+          if (u === U.AVE) { col = P.avenue; shade = false; break; }
+          if (u === U.PAVE) { col = (x + y) % 2 ? P.pave : mul(P.pave, 0.94); break; }
+          if (u === U.PARK) { col = hash2(x, y, 23) < 0.55 ? P.forest[2] : P.park; break; }
+          const v = nA.n2(x / 2.5, y / 2.5); col = v > 0.66 ? P.yard : v > 0.42 ? P.urban2 : P.urban; if (hash2(x, y, 21) < 0.06) col = P.forest[2];
+          break;
+        }
         case T.PAVE: col = (x + y) % 2 ? P.pave : mul(P.pave, 0.94); break;
         default: col = P.urban;
       }
@@ -504,7 +553,10 @@ export function genMap(spec) {
     buildable[i] = t === T.GRASS || t === T.FIELD || t === T.FOREST || t === T.TREES || t === T.HILL || t === T.SAND ? 1 : 0;
   }
 
-  return { W, H, spec, type, elev, coast, riverD, buildable, canvas, ctx, img, cities, roads, villages, sparkles, foam };
+  const houses = [];
+  for (const c of cities) houses.push(...c.houses);
+  for (const v of villages) houses.push(...v.houses);
+  return { W, H, spec, type, elev, coast, riverD, buildable, canvas, ctx, img, cities, roads, villages, sparkles, foam, urb, asphalt, fieldId, fields: seeds, vor, FC, fgw: gw, fgh: gh, houses, snowE, craters: [], ruins: [], ver: 0 };
 }
 
 function mul(c, k) { return [Math.min(255, c[0] * k), Math.min(255, c[1] * k), Math.min(255, c[2] * k)]; }
@@ -591,6 +643,8 @@ export function stampCrater(map, x, y, r, seed) {
     }
   }
   map.ctx.putImageData(img, 0, 0, x - rr, y - rr, rr * 2 + 1, rr * 2 + 1);
+  map.craters.push({ x, y, r, seed });
+  if (map.onDirty) map.onDirty(x - rr - 1, y - rr - 1, x + rr + 1, y + rr + 1);
   return true;
 }
 
@@ -607,6 +661,7 @@ export function burnHouse(map, hs) {
   }
   map.ctx.putImageData(img, 0, 0, hs.x, hs.y, hs.w, hs.h);
   hs.burnt = true;
+  if (map.onDirty) map.onDirty(hs.x - 2, hs.y - 2, hs.x + hs.w + 3, hs.y + hs.h + 3);
 }
 
 // Руїни на місці знищеної будівлі.
@@ -625,4 +680,6 @@ export function stampRuin(map, x, y, seed) {
     }
   }
   map.ctx.putImageData(img, 0, 0, x - 4, y - 4, 9, 9);
+  map.ruins.push({ x, y, seed });
+  if (map.onDirty) map.onDirty(x - 6, y - 6, x + 6, y + 6);
 }
